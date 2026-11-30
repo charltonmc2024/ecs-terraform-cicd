@@ -41,7 +41,7 @@ pipeline {
                     file(credentialsId: 'ecs-dev-terraform-backend', variable: 'BACKEND_CONFIG')
                 ]) {
                     withEnv([
-                        'AWS_PROFILE=jenkins-rolesanywhere',
+                        'AWS_PROFILE=jenkins-terraform',
                         'AWS_REGION=us-east-1',
                         'AWS_CONFIG_FILE=/var/lib/jenkins/.aws/config'
                     ]) {
@@ -82,7 +82,7 @@ pipeline {
                 ]) {
                     withEnv([
                         "TF_VAR_image_tag=${env.DEPLOY_IMAGE_TAG}",
-                        'AWS_PROFILE=jenkins-rolesanywhere',
+                        'AWS_PROFILE=jenkins-terraform',
                         'AWS_REGION=us-east-1',
                         'AWS_CONFIG_FILE=/var/lib/jenkins/.aws/config'
                     ]) {
