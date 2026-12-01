@@ -26,7 +26,7 @@ State locking is handled by S3 native locking (`use_lockfile = true` in
 - AWS provider `~> 6.62` (resolved automatically on init)
 - AWS credentials with permission to create and configure an S3 bucket.
   By default this config uses a named CLI profile (`var.aws_profile`,
-  default `charltonecs`).
+  default `<AWS_PROFILE>`).
 
 ## Usage
 
@@ -79,7 +79,7 @@ terraform init -reconfigure -backend-config=../../backend.config
 | Variable      | Description                                     | Default            |
 | ------------- | ----------------------------------------------- | ------------------ |
 | `aws_region`  | AWS region for the state bucket                 | `us-east-1`        |
-| `aws_profile` | AWS CLI profile used for credentials            | `charltonecs`      |
+| `aws_profile` | AWS CLI profile used for credentials            | `<AWS_PROFILE>`      |
 | `app_name`    | Application name — part of the bucket name      | `eruditiontx-app`  |
 | `environment` | Environment — part of the bucket name           | `ecs-dev`          |
 

@@ -8,9 +8,9 @@ and tear it down when idle, to avoid the always-on NAT Gateway + ALB cost (~$50/
 | Repository | `~/ecs-terraform-cicd` |
 | Terraform DEV root | `ecs-terraform/envs/dev` |
 | Backend config (from `envs/dev`) | `../../backend.config` → `ecs-terraform/backend.config` |
-| AWS profile | `charltonecs` |
+| AWS profile | `<AWS_PROFILE>` |
 | Region | `us-east-1` |
-| AWS account | `691778449106` (verify every session) |
+| AWS account | `<AWS_ACCOUNT_ID>` (verify every session) |
 
 > **CONVENTION:** Every `terraform apply`, `terraform destroy`, `docker push`, and any state-mutating
 > command in this runbook is marked **DOCUMENTATION ONLY — DO NOT EXECUTE** and requires an explicit
@@ -32,16 +32,16 @@ Run these before any apply. All are read-only.
 1. **AWS account & profile**
 
    ```bash
-   aws sts get-caller-identity --profile charltonecs --region us-east-1
+   aws sts get-caller-identity --profile <AWS_PROFILE> --region us-east-1
    ```
-   Confirm `Account = 691778449106`. Abort if it differs.
+   Confirm `Account = <AWS_ACCOUNT_ID>`. Abort if it differs.
 
 2. **Remote-state bucket & locking**
 
    ```bash
    aws s3api head-bucket \
-     --bucket eruditiontx-app-ecs-dev-tfstate-691778449106 \
-     --profile charltonecs --region us-east-1
+     --bucket eruditiontx-app-ecs-dev-tfstate-<AWS_ACCOUNT_ID> \
+     --profile <AWS_PROFILE> --region us-east-1
    ```
    Confirm the bucket is accessible. Locking uses the S3-native lockfile (`use_lockfile = true` in
    `backend.config`) — there is **no** DynamoDB lock table to verify.
@@ -115,18 +115,18 @@ Commands below are **DOCUMENTATION ONLY — DO NOT EXECUTE** without the approva
 4. **Verify infrastructure (read-only, after apply):**
    ```bash
    terraform output
-   aws ec2 describe-vpcs --filters Name=tag:Project,Values=eruditiontx-app --profile charltonecs --region us-east-1
-   aws ec2 describe-nat-gateways --profile charltonecs --region us-east-1
-   aws elbv2 describe-load-balancers --names eruditiontx-app-ecs-dev-alb --profile charltonecs --region us-east-1
-   aws cloudfront list-distributions --profile charltonecs --region us-east-1
-   aws ecr describe-repositories --repository-names eruditiontx-app-ecs-dev-app --profile charltonecs --region us-east-1
-   aws ecs describe-services --cluster eruditiontx-app-ecs-dev-cluster --services eruditiontx-app-ecs-dev-svc --profile charltonecs --region us-east-1
+   aws ec2 describe-vpcs --filters Name=tag:Project,Values=eruditiontx-app --profile <AWS_PROFILE> --region us-east-1
+   aws ec2 describe-nat-gateways --profile <AWS_PROFILE> --region us-east-1
+   aws elbv2 describe-load-balancers --names eruditiontx-app-ecs-dev-alb --profile <AWS_PROFILE> --region us-east-1
+   aws cloudfront list-distributions --profile <AWS_PROFILE> --region us-east-1
+   aws ecr describe-repositories --repository-names eruditiontx-app-ecs-dev-app --profile <AWS_PROFILE> --region us-east-1
+   aws ecs describe-services --cluster eruditiontx-app-ecs-dev-cluster --services eruditiontx-app-ecs-dev-svc --profile <AWS_PROFILE> --region us-east-1
    ```
 
 5. **Confirm `desired_count = 0` during bootstrap:**
    ```bash
    aws ecs describe-services --cluster eruditiontx-app-ecs-dev-cluster \
-     --services eruditiontx-app-ecs-dev-svc --profile charltonecs --region us-east-1 \
+     --services eruditiontx-app-ecs-dev-svc --profile <AWS_PROFILE> --region us-east-1 \
      --query 'services[0].desiredCount'
    ```
    Must return `0`. No tasks should be running or pending after bootstrap.
@@ -144,7 +144,7 @@ equivalents a future Jenkins pipeline would automate.
    # DOCUMENTATION ONLY — DO NOT EXECUTE
    SHA=$(git rev-parse --short HEAD)
    ECR_URL=$(terraform output -raw ecr_repository_url)   # from envs/dev
-   aws ecr get-login-password --profile charltonecs --region us-east-1 \
+   aws ecr get-login-password --profile <AWS_PROFILE> --region us-east-1 \
      | docker login --username AWS --password-stdin "${ECR_URL%/*}"
    docker build -t "$ECR_URL:sha-$SHA" .
    docker push "$ECR_URL:sha-$SHA"
@@ -155,7 +155,7 @@ equivalents a future Jenkins pipeline would automate.
 2. **Confirm the image exists in ECR before launching tasks (read-only):**
    ```bash
    aws ecr describe-images --repository-name eruditiontx-app-ecs-dev-app \
-     --image-ids imageTag=sha-$SHA --profile charltonecs --region us-east-1
+     --image-ids imageTag=sha-$SHA --profile <AWS_PROFILE> --region us-east-1
    ```
 
 3. **Obtain the NAT Gateway public IP (read-only):**
@@ -171,7 +171,7 @@ equivalents a future Jenkins pipeline would automate.
    ```bash
    aws secretsmanager describe-secret \
      --secret-id eruditiontx-app/ecs-dev/mongodb-uri \
-     --profile charltonecs --region us-east-1
+     --profile <AWS_PROFILE> --region us-east-1
    ```
    Confirm it exists and is not scheduled for deletion. **Never** call `get-secret-value` in this runbook.
 
@@ -197,15 +197,15 @@ equivalents a future Jenkins pipeline would automate.
    ```bash
    # ECS task running
    aws ecs describe-services --cluster eruditiontx-app-ecs-dev-cluster \
-     --services eruditiontx-app-ecs-dev-svc --profile charltonecs --region us-east-1 \
+     --services eruditiontx-app-ecs-dev-svc --profile <AWS_PROFILE> --region us-east-1 \
      --query 'services[0].{desired:desiredCount,running:runningCount,pending:pendingCount}'
    # ALB target health
    TG=$(aws elbv2 describe-target-groups --names eruditiontx-app-ecs-dev-tg \
-        --profile charltonecs --region us-east-1 --query 'TargetGroups[0].TargetGroupArn' --output text)
-   aws elbv2 describe-target-health --target-group-arn "$TG" --profile charltonecs --region us-east-1
+        --profile <AWS_PROFILE> --region us-east-1 --query 'TargetGroups[0].TargetGroupArn' --output text)
+   aws elbv2 describe-target-health --target-group-arn "$TG" --profile <AWS_PROFILE> --region us-east-1
    # CloudWatch Logs
    aws logs describe-log-streams --log-group-name eruditiontx-app-ecs-dev-app \
-     --profile charltonecs --region us-east-1 --order-by LastEventTime --descending --max-items 3
+     --profile <AWS_PROFILE> --region us-east-1 --order-by LastEventTime --descending --max-items 3
    # CloudFront routing (public entry point) — reach the app via the CloudFront domain, NOT the internal ALB
    curl -I "https://$(terraform output -raw cloudfront_domain_name)/health"
    ```
@@ -241,7 +241,7 @@ approved** operation — never routine/automatic.
      empty if appropriate (approved):
      ```bash
      # DOCUMENTATION ONLY — DO NOT EXECUTE
-     aws s3 ls s3://eruditiontx-app-ecs-dev-frontend --recursive --profile charltonecs --region us-east-1
+     aws s3 ls s3://eruditiontx-app-ecs-dev-frontend --recursive --profile <AWS_PROFILE> --region us-east-1
      # aws s3 rm s3://eruditiontx-app-ecs-dev-frontend --recursive   (only if you intend to lose assets)
      ```
    - **ECR images** are deleted with the repo (`force_delete` behavior varies) — retain any image you need
@@ -302,11 +302,11 @@ the idle floor, so **teardown when idle** is the main lever.
 
 **Verify no unexpected billable resources remain after teardown (read-only):**
 ```bash
-aws ec2 describe-nat-gateways --filter Name=state,Values=available --profile charltonecs --region us-east-1
-aws ec2 describe-addresses --profile charltonecs --region us-east-1          # no lingering/unattached EIPs
-aws elbv2 describe-load-balancers --profile charltonecs --region us-east-1
-aws ecs list-services --cluster eruditiontx-app-ecs-dev-cluster --profile charltonecs --region us-east-1 2>/dev/null
-aws cloudfront list-distributions --profile charltonecs --region us-east-1
+aws ec2 describe-nat-gateways --filter Name=state,Values=available --profile <AWS_PROFILE> --region us-east-1
+aws ec2 describe-addresses --profile <AWS_PROFILE> --region us-east-1          # no lingering/unattached EIPs
+aws elbv2 describe-load-balancers --profile <AWS_PROFILE> --region us-east-1
+aws ecs list-services --cluster eruditiontx-app-ecs-dev-cluster --profile <AWS_PROFILE> --region us-east-1 2>/dev/null
+aws cloudfront list-distributions --profile <AWS_PROFILE> --region us-east-1
 ```
 An **unattached** EIP after teardown would bill (~$3.6/mo) — release it if the NAT was removed but the EIP
 lingered.

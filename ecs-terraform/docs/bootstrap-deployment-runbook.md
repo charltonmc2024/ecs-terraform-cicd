@@ -1,6 +1,6 @@
 # Bootstrap Deployment Runbook (DEV) — For Review Only
 
-Project: ecs-terraform-cicd · Environment: dev · Profile: charltonecs · Region: us-east-1
+Project: ecs-terraform-cicd · Environment: dev · Profile: <AWS_PROFILE> · Region: us-east-1
 Authoritative saved plan: `ecs-terraform/envs/dev/tfplan-dev-lockfile`
 Verdict carried in: GO WITH CONDITIONS (bootstrap at `desired_count = 0`)
 
@@ -18,14 +18,14 @@ Prerequisites already verified (do not re-run):
 - AWS identity reachable via `sts get-caller-identity` (operator is an IAM user with AdministratorAccess).
 
 Operator prerequisites to confirm at apply time:
-- `AWS_PROFILE=charltonecs`, region us-east-1, working dir `ecs-terraform/envs/dev`.
+- `AWS_PROFILE=<AWS_PROFILE>`, region us-east-1, working dir `ecs-terraform/envs/dev`.
 - State lock available: the backend uses **S3 native lockfile locking (`use_lockfile = true`)**. The apply writes a `.tflock` lock object alongside the state object in the same S3 bucket; no DynamoDB lock table is used. The apply takes the same S3 lockfile mechanism the plan used.
 - The saved plan file `tfplan-dev-lockfile` is unmodified since it was generated.
 
 Exact future apply command (run only after **[APPROVAL #1]**, from `ecs-terraform/envs/dev`):
 
 ```
-AWS_PROFILE=charltonecs AWS_REGION=us-east-1 terraform apply -input=false -lock=true -lock-timeout=60s tfplan-dev-lockfile
+AWS_PROFILE=<AWS_PROFILE> AWS_REGION=us-east-1 terraform apply -input=false -lock=true -lock-timeout=60s tfplan-dev-lockfile
 ```
 
 Notes: applying a saved plan file takes no further variable input and re-locks state via the S3 lockfile. Do not run `terraform plan`/`apply` to regenerate; the saved plan is authoritative. If Terraform reports the saved plan is stale (state moved since it was captured), stop and re-plan under a separate approval rather than forcing it.

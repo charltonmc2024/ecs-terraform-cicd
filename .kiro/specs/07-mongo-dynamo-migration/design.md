@@ -22,8 +22,8 @@ untouched.
 
 ## Verified preconditions
 
-- **Terraform state (re-verified this session, not assumed):** account `691778449106`; bucket
-  `eruditiontx-app-ecs-dev-tfstate-691778449106` -> HeadBucket 404; zero buckets in account; state
+- **Terraform state (re-verified this session, not assumed):** account `<AWS_ACCOUNT_ID>`; bucket
+  `eruditiontx-app-ecs-dev-tfstate-<AWS_ACCOUNT_ID>` -> HeadBucket 404; zero buckets in account; state
   key `ecs-dev/terraform.tfstate` -> HeadObject 404. Backend state is **not yet bootstrapped**. Any
   Terraform plan/apply for `02-data` schema changes remains blocked on bootstrap and is out of this
   spec's Phase 1.
@@ -252,8 +252,8 @@ confirmed FROM backend code where possible, and flagged as missing where the rep
 | Student/teacher frontend (real web client) | Consumes the 144 endpoints. Origin is env-driven (`ALLOWED_ORIGINS`, default `http://localhost:3000`) — NOT hardcoded, so the repo name is not derivable from code. `ecs-terraform-cicd/ecs-application` is a static marketing site, NOT this client (verified: no API calls). | NO — access needed |
 | admin-staff-client | Confirmed to EXIST as a SEPARATE service: `auth0_bearer.py` states "This API serves teacher/student apps only — not admin or staff portals"; code references an "admin portal"/"staff portal"/"admin-staff API" that provisions users (sets `school_id`) and soft-deactivates accounts. README documents `/v1/admin/*` and `/v1/staff/*` routes not present in this checkout. | NO — access needed |
 | eruditiontx-question-ingest | A Writer of `global_questionbank` / `global_assignments` in the `staff_admin` datastore (the backend only READS these via `staff_admin_db`). The ingest owner is referenced by data, not by name, in backend code. | NO — access needed |
-| mathmatterstx-services | Appears as a SIBLING product (`info@mathmatterstx.com`, "same fix as mathmatterstx EI-2496") and as a question `classification = "MathMatters"`. Role as a code dependency vs. sibling product is UNCONFIRMED from backend code alone. | NO — access needed |
-| test_reports | API contract/Newman tests; declared as a submodule in `.gitmodules` (`git@github.com:Eruditiontx/test_reports.git`). | NO — submodule NOT checked out; `tests/newman` is empty locally |
+| mathmatterstx-services | Appears as a SIBLING product (`<third-party contact email>`, "same fix as mathmatterstx EI-2496") and as a question `classification = "MathMatters"`. Role as a code dependency vs. sibling product is UNCONFIRMED from backend code alone. | NO — access needed |
+| test_reports | API contract/Newman tests; declared as a submodule in `.gitmodules` (`<test-reports repository URL>`). | NO — submodule NOT checked out; `tests/newman` is empty locally |
 
 A second clone of the backend exists at `~/GITHUB/eruditiontx-services-mvp` (same `Eruditiontx/eruditiontx-services-mvp` remote) — same repo, not a separate dependency.
 

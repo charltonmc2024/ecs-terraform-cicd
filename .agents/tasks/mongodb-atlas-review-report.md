@@ -1,13 +1,13 @@
 # Erudition Solution — MongoDB Atlas Adoption & Terraform State-Bucket Recovery Review
 
 **Mode:** READ-ONLY investigation. No files changed except this report. No Terraform init/plan/apply/destroy run. No AWS or Atlas resources created. Read-only `aws` describe/list calls only.
-**Date of AWS audit:** this session. **Account:** `691778449106` (IAM user `CharltonJob24`). **Region:** `us-east-1`.
+**Date of AWS audit:** this session. **Account:** `<AWS_ACCOUNT_ID>` (IAM user `<IAM_USER>`). **Region:** `us-east-1`.
 
 ---
 
 ## Executive Summary (read this first)
 
-1. **The AWS account is currently EMPTY.** Read-only audits returned zero S3 buckets, **zero VPCs (not even a default VPC)**, zero NAT gateways, zero ECS clusters, zero ECR repos, zero DynamoDB tables, zero ALBs, zero CloudFront distributions, zero CloudWatch log groups, zero Secrets Manager secrets, zero EIPs, and no `eruditiontx*` IAM roles. The deleted state bucket `eruditiontx-app-ecs-dev-tfstate-691778449106` returns `HeadBucket 404`. **Nothing from a prior apply survives in the account.**
+1. **The AWS account is currently EMPTY.** Read-only audits returned zero S3 buckets, **zero VPCs (not even a default VPC)**, zero NAT gateways, zero ECS clusters, zero ECR repos, zero DynamoDB tables, zero ALBs, zero CloudFront distributions, zero CloudWatch log groups, zero Secrets Manager secrets, zero EIPs, and no `eruditiontx*` IAM roles. The deleted state bucket `eruditiontx-app-ecs-dev-tfstate-<AWS_ACCOUNT_ID>` returns `HeadBucket 404`. **Nothing from a prior apply survives in the account.**
 
 2. **The deleted bucket destroyed the DEV remote state, and there is no local DEV-state backup anywhere in the repo** → the DEV remote state is **unrecoverable**. The good news: because the account is also empty, "empty state vs. real resources" duplication risk (normally the big danger) is effectively **nil for DEV** — a fresh apply will create everything cleanly.
 
@@ -184,20 +184,20 @@ Likely always-on / dominant first:
 - **Dev root backend** `ecs-terraform/envs/dev/backend.tf`: partial config — `terraform { backend "s3" {} }` (filled at init via `-backend-config`).
 - **`ecs-terraform/backend.config`** (untracked/gitignored; only `backend.config.example` is git-tracked) names the **deleted** bucket:
   ```
-  bucket       = "eruditiontx-app-ecs-dev-tfstate-691778449106"
+  bucket       = "eruditiontx-app-ecs-dev-tfstate-<AWS_ACCOUNT_ID>"
   key          = "ecs-dev/terraform.tfstate"
   region       = "us-east-1"
   use_lockfile = true
   encrypt      = true
   ```
-- **Dev backend cache** `envs/dev/.terraform/terraform.tfstate` records the root was initialized against **that same bucket/key** (`"bucket": "eruditiontx-app-ecs-dev-tfstate-691778449106"`, `"key": "ecs-dev/terraform.tfstate"`, S3 backend).
+- **Dev backend cache** `envs/dev/.terraform/terraform.tfstate` records the root was initialized against **that same bucket/key** (`"bucket": "eruditiontx-app-ecs-dev-tfstate-<AWS_ACCOUNT_ID>"`, `"key": "ecs-dev/terraform.tfstate"`, S3 backend).
 
 **Confirmed:** the deleted bucket is still referenced by both `backend.config` and the dev `.terraform` cache. **S3 native locking** is configured (`use_lockfile = true`) — **no DynamoDB lock table** is used anywhere.
 
 ## B2. Separate bootstrap config for the state bucket?
 
 **Yes** — `ecs-terraform/bootstrap/` creates it:
-- `bootstrap/main.tf`: `aws_s3_bucket.tfstate` named `${app_name}-${environment}-tfstate-${account_id}` → **`eruditiontx-app-ecs-dev-tfstate-691778449106`**, with **versioning Enabled**, **AES256 SSE**, **full public-access block**, and **`force_destroy = true`**. Uses **local state intentionally** (comment: it bootstraps remote state for others). Outputs `state_bucket_name`.
+- `bootstrap/main.tf`: `aws_s3_bucket.tfstate` named `${app_name}-${environment}-tfstate-${account_id}` → **`eruditiontx-app-ecs-dev-tfstate-<AWS_ACCOUNT_ID>`**, with **versioning Enabled**, **AES256 SSE**, **full public-access block**, and **`force_destroy = true`**. Uses **local state intentionally** (comment: it bootstraps remote state for others). Outputs `state_bucket_name`.
 - `bootstrap/README.md` documents the one-time flow and warns that `terraform destroy` here deletes the backing store for every environment and, with `force_destroy = true`, "would delete state objects without warning."
 
 ## B3. Does state exist locally/remotely, and is it recoverable?
@@ -221,7 +221,7 @@ Likely always-on / dominant first:
 ## B4. Safely recreating the S3 backend — options, trade-offs, hardening
 
 **(a) Re-run bootstrap `terraform apply` to recreate the bucket.**
-- Bucket name is **deterministic** (`…-tfstate-691778449106`), so it reuses the same name → `backend.config` stays valid.
+- Bucket name is **deterministic** (`…-tfstate-<AWS_ACCOUNT_ID>`), so it reuses the same name → `backend.config` stays valid.
 - Because bootstrap state is empty (serial 64), apply will try to **CREATE the bucket fresh**. The audit shows the bucket does not exist (`HeadBucket 404`), so creation should succeed.
 - **Caveat:** if the name still existed in S3 (globally), apply would fail with `BucketAlreadyOwnedByYou`/`BucketAlreadyExists`. Not the case now, but re-verify at run time.
 
@@ -235,18 +235,18 @@ Likely always-on / dominant first:
 ## B5. Correct Terraform init sequence (before deploying)
 
 1. `cd ecs-terraform/bootstrap && terraform init && terraform apply` — recreate the state bucket. (First apply hardening in B4 if adopted.)
-2. **Confirm** the `state_bucket_name` output equals the `bucket` in `ecs-terraform/backend.config` (`eruditiontx-app-ecs-dev-tfstate-691778449106`).
+2. **Confirm** the `state_bucket_name` output equals the `bucket` in `ecs-terraform/backend.config` (`eruditiontx-app-ecs-dev-tfstate-<AWS_ACCOUNT_ID>`).
 3. `cd ../envs/dev && terraform init -reconfigure -backend-config=../../backend.config` — initialize the dev root against the recreated backend.
 4. Because the old DEV remote state is lost, the dev root initializes **EMPTY** → the next `terraform plan` proposes **CREATING all DEV infrastructure**. **This is the point of danger** (B6) *in the general case* — but see B6: the account is empty, so here it is expected and safe.
 
 ## B6. Do AWS resources already exist despite the missing state bucket?
 
-**Audit performed (read-only, credentials available as `CharltonJob24`):**
+**Audit performed (read-only, credentials available as `<IAM_USER>`):**
 
 | Check | Command | Result |
 |---|---|---|
 | S3 buckets | `s3api list-buckets` | **none** |
-| State bucket | `s3api head-bucket …tfstate-691778449106` | **404 Not Found** |
+| State bucket | `s3api head-bucket …tfstate-<AWS_ACCOUNT_ID>` | **404 Not Found** |
 | VPCs (all, incl. default) | `ec2 describe-vpcs` | **none** (no default VPC either) |
 | NAT gateways | `ec2 describe-nat-gateways` | **none** |
 | Elastic IPs | `ec2 describe-addresses` | **none** |

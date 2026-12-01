@@ -25,8 +25,8 @@ reference repository.
 
 ### Verified ground-truth facts (checked, not assumed)
 
-- **Terraform remote state (re-verified this session).** Account `691778449106`. The configured
-  backend bucket `eruditiontx-app-ecs-dev-tfstate-691778449106` returns `HeadBucket 404`, the
+- **Terraform remote state (re-verified this session).** Account `<AWS_ACCOUNT_ID>`. The configured
+  backend bucket `eruditiontx-app-ecs-dev-tfstate-<AWS_ACCOUNT_ID>` returns `HeadBucket 404`, the
   account currently lists zero S3 buckets, and the state object `ecs-dev/terraform.tfstate`
   returns `HeadObject 404`. The remote state backend is therefore **not yet bootstrapped** as of
   this check. This is a verified fact, re-checked rather than carried over from a prior session.

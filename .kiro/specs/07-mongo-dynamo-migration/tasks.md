@@ -23,7 +23,7 @@ edit and the `aws-production-deployment-course` reference repo are preserved. La
 for sequencing but are NOT started in Phase 1.
 
 Verified precondition (re-checked this session, not assumed): the Terraform remote state bucket
-`eruditiontx-app-ecs-dev-tfstate-691778449106` returns HeadBucket 404 and the account has zero buckets,
+`eruditiontx-app-ecs-dev-tfstate-<AWS_ACCOUNT_ID>` returns HeadBucket 404 and the account has zero buckets,
 so any 02-data schema apply remains blocked on bootstrap and is out of Phase 1.
 
 ## Tasks
