@@ -182,3 +182,22 @@ edit_jenkinsfile*.py
 secrets/
 secret.key*
 credentials.xml
+
+# ==========================================
+# Additional credential file protection
+# ==========================================
+
+# Package-manager and network credential files
+.npmrc
+.netrc
+.git-credentials
+
+# Local container registry credentials
+.docker/
+
+# SSH keys and Java/PuTTY key stores
+id_rsa*
+id_ed25519*
+*.jks
+*.keystore
+*.ppk
