@@ -319,5 +319,22 @@ else:
             }
         }
 
+        stage('Trigger Terraform Pipeline') {
+            steps {
+                echo "=== Triggering Terraform Pipeline ==="
+                echo "Deploy image tag: ${env.IMAGE_TAG}"
+
+                build job: 'erudition-terraform',
+                    parameters: [
+                        string(
+                            name: 'IMAGE_TAG',
+                            value: env.IMAGE_TAG
+                        )
+                    ],
+                    wait: true,
+                    propagate: true
+            }
+        }
+
     }
 }
