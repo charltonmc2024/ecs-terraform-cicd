@@ -11,7 +11,7 @@ resource "aws_ecr_repository" "app" {
   # Mutability is an input so DEV can stay MUTABLE while a later environment can
   # opt into IMMUTABLE without editing module source (R1.5).
   image_tag_mutability = var.image_tag_mutability
-
+  force_delete         = false
   # Scan images on push so vulnerabilities surface before they run (R1.2).
   image_scanning_configuration {
     scan_on_push = true
@@ -70,7 +70,7 @@ resource "aws_ecr_lifecycle_policy" "app" {
 resource "aws_ecr_repository" "api" {
   name                 = "${local.name_prefix}-api"
   image_tag_mutability = var.image_tag_mutability
-
+  force_delete         = false
   image_scanning_configuration {
     scan_on_push = true
   }
