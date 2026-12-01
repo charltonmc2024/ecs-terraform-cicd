@@ -1,0 +1,18 @@
+# Copy to terraform.tfvars (gitignored) and replace the placeholders.
+# This root is run by an IAM administrator, not by Jenkins.
+# Do not commit terraform.tfvars.
+
+aws_region     = "us-east-1"
+aws_profile    = "<ADMIN_AWS_CLI_PROFILE>"
+aws_account_id = "<AWS_ACCOUNT_ID>"
+
+app_name          = "eruditiontx-app"
+environment       = "ecs-dev"
+jenkins_role_name = "JenkinsTerraformDevRole"
+
+# IAM Roles Anywhere trust for JenkinsECRPushDevRole. All three values are
+# required and have no defaults. They must match the live trust policy,
+# otherwise `terraform plan` shows a change to aws_iam_role.jenkins_ecr_push.
+rolesanywhere_trust_anchor_arn = "arn:aws:rolesanywhere:<REGION>:<AWS_ACCOUNT_ID>:trust-anchor/<TRUST_ANCHOR_UUID>"
+rolesanywhere_issuer_cn        = "<CERTIFICATE_ISSUER_CN>"
+rolesanywhere_subject_cn       = "<CERTIFICATE_SUBJECT_CN>"

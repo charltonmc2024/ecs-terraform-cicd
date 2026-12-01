@@ -1,0 +1,82 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadManagedPrefixLists",
+      "Effect": "Allow",
+      "Action": "ec2:DescribeManagedPrefixLists",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "us-east-1"
+        }
+      }
+    },
+    {
+      "Sid": "ReadDEVRepositories",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:DescribeRepositories",
+        "ecr:GetLifecyclePolicy"
+      ],
+      "Resource": [
+        "arn:aws:ecr:us-east-1:691778449106:repository/eruditiontx-app-ecs-dev-app",
+        "arn:aws:ecr:us-east-1:691778449106:repository/eruditiontx-app-ecs-dev-api"
+      ]
+    },
+    {
+      "Sid": "ReadDEVECSTaskRoles",
+      "Effect": "Allow",
+      "Action": "iam:GetRole",
+      "Resource": [
+        "arn:aws:iam::691778449106:role/eruditiontx-app-ecs-dev-ecs-execution",
+        "arn:aws:iam::691778449106:role/eruditiontx-app-ecs-dev-ecs-task",
+        "arn:aws:iam::691778449106:role/eruditiontx-app-ecs-dev-api-execution",
+        "arn:aws:iam::691778449106:role/eruditiontx-app-ecs-dev-api-task"
+      ]
+    },
+    {
+      "Sid": "DiscoverCloudFrontPolicies",
+      "Effect": "Allow",
+      "Action": [
+        "cloudfront:ListCachePolicies",
+        "cloudfront:ListOriginRequestPolicies",
+        "cloudfront:ListResponseHeadersPolicies"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ReadCloudFrontPrefixListEntries",
+      "Effect": "Allow",
+      "Action": "ec2:GetManagedPrefixListEntries",
+      "Resource": "arn:aws:ec2:us-east-1:aws:prefix-list/pl-3b927c52"
+    },
+    {
+      "Sid": "ReadDEVRepositoryTags",
+      "Effect": "Allow",
+      "Action": "ecr:ListTagsForResource",
+      "Resource": [
+        "arn:aws:ecr:us-east-1:691778449106:repository/eruditiontx-app-ecs-dev-app",
+        "arn:aws:ecr:us-east-1:691778449106:repository/eruditiontx-app-ecs-dev-api"
+      ]
+    },
+    {
+      "Sid": "ReadCloudFrontCachePolicy",
+      "Effect": "Allow",
+      "Action": "cloudfront:GetCachePolicy",
+      "Resource": "arn:aws:cloudfront::691778449106:cache-policy/4135ea2d-6df8-44a3-9df3-4b5a84be39ad"
+    },
+    {
+      "Sid": "ReadCloudFrontOriginRequestPolicy",
+      "Effect": "Allow",
+      "Action": "cloudfront:GetOriginRequestPolicy",
+      "Resource": "arn:aws:cloudfront::691778449106:origin-request-policy/b689b0a8-53d0-40ab-baf2-68738e2966ac"
+    },
+    {
+      "Sid": "ReadCloudFrontResponseHeadersPolicy",
+      "Effect": "Allow",
+      "Action": "cloudfront:GetResponseHeadersPolicy",
+      "Resource": "arn:aws:cloudfront::691778449106:response-headers-policy/67f7725c-6f97-4210-82d7-5512b31e9d03"
+    }
+  ]
+}

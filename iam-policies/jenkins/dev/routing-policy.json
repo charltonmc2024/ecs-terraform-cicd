@@ -1,0 +1,117 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CreateTaggedDEVRouteTables",
+      "Effect": "Allow",
+      "Action": "ec2:CreateRouteTable",
+      "Resource": "arn:aws:ec2:us-east-1:691778449106:route-table/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "CreateRouteTablesInDEVVPCOnly",
+      "Effect": "Allow",
+      "Action": "ec2:CreateRouteTable",
+      "Resource": "arn:aws:ec2:us-east-1:691778449106:vpc/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "TagDEVRouteTablesOnCreation",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:us-east-1:691778449106:route-table/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "CreateRouteTable",
+          "aws:RequestTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "DeleteTaggedDEVRouteTables",
+      "Effect": "Allow",
+      "Action": "ec2:DeleteRouteTable",
+      "Resource": "arn:aws:ec2:us-east-1:691778449106:route-table/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "CreateRoutesInDEVRouteTables",
+      "Effect": "Allow",
+      "Action": "ec2:CreateRoute",
+      "Resource": "arn:aws:ec2:us-east-1:691778449106:route-table/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "ManageRoutesInDEVRouteTables",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:ReplaceRoute",
+        "ec2:DeleteRoute"
+      ],
+      "Resource": "arn:aws:ec2:us-east-1:691778449106:route-table/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "AssociateDEVRouteTablesAndSubnets",
+      "Effect": "Allow",
+      "Action": "ec2:AssociateRouteTable",
+      "Resource": [
+        "arn:aws:ec2:us-east-1:691778449106:route-table/*",
+        "arn:aws:ec2:us-east-1:691778449106:subnet/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "DisassociateDEVRouteTables",
+      "Effect": "Allow",
+      "Action": "ec2:DisassociateRouteTable",
+      "Resource": [
+        "arn:aws:ec2:us-east-1:691778449106:route-table/*",
+        "arn:aws:ec2:us-east-1:691778449106:subnet/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "ReplaceDEVRouteTableAssociations",
+      "Effect": "Allow",
+      "Action": "ec2:ReplaceRouteTableAssociation",
+      "Resource": [
+        "arn:aws:ec2:us-east-1:691778449106:route-table/*",
+        "arn:aws:ec2:us-east-1:691778449106:subnet/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Environment": "ecs-dev"
+        }
+      }
+    }
+  ]
+}

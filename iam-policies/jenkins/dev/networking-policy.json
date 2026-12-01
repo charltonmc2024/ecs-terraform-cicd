@@ -1,0 +1,277 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadDEVNetworkingResources",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeVpcs",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeInternetGateways",
+        "ec2:DescribeNatGateways",
+        "ec2:DescribeAddresses",
+        "ec2:DescribeRouteTables",
+        "ec2:DescribeVpcEndpoints",
+        "ec2:DescribeAvailabilityZones"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "CreateTaggedDEVVPC",
+      "Effect": "Allow",
+      "Action": "ec2:CreateVpc",
+      "Resource": "arn:aws:ec2:us-east-1:691778449106:vpc/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "CreateTaggedDEVSubnets",
+      "Effect": "Allow",
+      "Action": "ec2:CreateSubnet",
+      "Resource": "arn:aws:ec2:us-east-1:691778449106:subnet/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "CreateSubnetsInDEVVPCOnly",
+      "Effect": "Allow",
+      "Action": "ec2:CreateSubnet",
+      "Resource": "arn:aws:ec2:us-east-1:691778449106:vpc/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "TagDEVVPCAndSubnetsOnCreation",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": [
+        "arn:aws:ec2:us-east-1:691778449106:vpc/*",
+        "arn:aws:ec2:us-east-1:691778449106:subnet/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": [
+            "CreateVpc",
+            "CreateSubnet"
+          ],
+          "aws:RequestTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "DeleteTaggedDEVVPCAndSubnets",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DeleteVpc",
+        "ec2:DeleteSubnet"
+      ],
+      "Resource": [
+        "arn:aws:ec2:us-east-1:691778449106:vpc/*",
+        "arn:aws:ec2:us-east-1:691778449106:subnet/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "DenyChangingExistingNetworkingEnvironmentTags",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:CreateTags",
+        "ec2:DeleteTags"
+      ],
+      "Resource": [
+        "arn:aws:ec2:us-east-1:691778449106:vpc/*",
+        "arn:aws:ec2:us-east-1:691778449106:subnet/*",
+        "arn:aws:ec2:us-east-1:691778449106:internet-gateway/*",
+        "arn:aws:ec2:us-east-1:691778449106:elastic-ip/*",
+        "arn:aws:ec2:us-east-1:691778449106:natgateway/*",
+        "arn:aws:ec2:us-east-1:691778449106:route-table/*"
+      ],
+      "Condition": {
+        "ForAnyValue:StringEquals": {
+          "aws:TagKeys": "Environment"
+        },
+        "Null": {
+          "ec2:CreateAction": "true"
+        }
+      }
+    },
+    {
+      "Sid": "CreateTaggedDEVInternetGateway",
+      "Effect": "Allow",
+      "Action": "ec2:CreateInternetGateway",
+      "Resource": "arn:aws:ec2:us-east-1:691778449106:internet-gateway/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "TagDEVInternetGatewayOnCreation",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:us-east-1:691778449106:internet-gateway/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "CreateInternetGateway",
+          "aws:RequestTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "AttachDEVInternetGateway",
+      "Effect": "Allow",
+      "Action": "ec2:AttachInternetGateway",
+      "Resource": [
+        "arn:aws:ec2:us-east-1:691778449106:internet-gateway/*",
+        "arn:aws:ec2:us-east-1:691778449106:vpc/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "RemoveDEVInternetGateway",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DetachInternetGateway",
+        "ec2:DeleteInternetGateway"
+      ],
+      "Resource": [
+        "arn:aws:ec2:us-east-1:691778449106:internet-gateway/*",
+        "arn:aws:ec2:us-east-1:691778449106:vpc/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "AllocateTaggedDEVElasticIP",
+      "Effect": "Allow",
+      "Action": "ec2:AllocateAddress",
+      "Resource": "arn:aws:ec2:us-east-1:691778449106:elastic-ip/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "TagDEVElasticIPOnCreation",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:us-east-1:691778449106:elastic-ip/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "AllocateAddress",
+          "aws:RequestTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "ReleaseTaggedDEVElasticIP",
+      "Effect": "Allow",
+      "Action": "ec2:ReleaseAddress",
+      "Resource": "arn:aws:ec2:us-east-1:691778449106:elastic-ip/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "CreateTaggedDEVNATGateway",
+      "Effect": "Allow",
+      "Action": "ec2:CreateNatGateway",
+      "Resource": "arn:aws:ec2:us-east-1:691778449106:natgateway/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "TagDEVNATGatewayOnCreation",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:us-east-1:691778449106:natgateway/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "CreateNatGateway",
+          "aws:RequestTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "DeleteTaggedDEVNATGateway",
+      "Effect": "Allow",
+      "Action": "ec2:DeleteNatGateway",
+      "Resource": "arn:aws:ec2:us-east-1:691778449106:natgateway/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "CreateNATUsingDEVResources",
+      "Effect": "Allow",
+      "Action": "ec2:CreateNatGateway",
+      "Resource": [
+        "arn:aws:ec2:us-east-1:691778449106:subnet/*",
+        "arn:aws:ec2:us-east-1:691778449106:elastic-ip/*",
+        "arn:aws:ec2:us-east-1:691778449106:vpc/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "ReadDEVVPCAttributes",
+      "Effect": "Allow",
+      "Action": "ec2:DescribeVpcAttribute",
+      "Resource": "arn:aws:ec2:us-east-1:691778449106:vpc/*"
+    },
+    {
+      "Sid": "ModifyTaggedDEVVPCAttributes",
+      "Effect": "Allow",
+      "Action": "ec2:ModifyVpcAttribute",
+      "Resource": "arn:aws:ec2:us-east-1:691778449106:vpc/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Environment": "ecs-dev"
+        }
+      }
+    },
+    {
+      "Sid": "ModifyTaggedDEVSubnetAttributes",
+      "Effect": "Allow",
+      "Action": "ec2:ModifySubnetAttribute",
+      "Resource": "arn:aws:ec2:us-east-1:691778449106:subnet/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Environment": "ecs-dev"
+        }
+      }
+    }
+  ]
+}
