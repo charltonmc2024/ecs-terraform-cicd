@@ -7,7 +7,7 @@ Implements `requirements.md` and `design.md` in small, independently verifiable 
 ## Safety rules
 
 - No Terraform import, apply, or state change, no AWS write, no Jenkins build, no image push, no commit or push without a separate explicit approval for that exact action.
-- Every Terraform plan uses `-target`, is saved outside the repository, and passes the allowlist check (design section 3.4). The Pending_IAM_Resources are never applied.
+- Every Terraform plan uses `-target`, is saved outside the repository, and passes the allowlist check (design section 3.4). The Pending_IAM_Resources (already deployed, see requirements.md) are never altered.
 - Never modify `ecr-push-policy-updated.json`, the Terraform_Profile, `ecs-terraform/*`, `ecs-application/*`, or `Jenkinsfile.terraform`.
 - Never run `StartImageScan`. Never repeat the OCI experiments without approval.
 - No account IDs, profile IDs, ARNs, or secrets in committed files.
@@ -57,7 +57,7 @@ Implements `requirements.md` and `design.md` in small, independently verifiable 
 
 - [ ] 6. [ADMIN] Targeted import plan and import (CP3, CP4)
   - Saved plan outside the repository, allowlist check, zero-diff review, then import on approval.
-  - Acceptance: state contains the profile. `get-profile` is unchanged. Terraform_Profile hash unchanged. Pending resources absent from the plan.
+  - Acceptance: state contains the profile. `get-profile` is unchanged. Terraform_Profile hash unchanged. Jenkins policy resources absent from the plan.
   - _Requirements: 2.4, 2.6, 2.8, 2.9_
 
 - [ ] 7. [ADMIN] Baseline permission verification (CP6)

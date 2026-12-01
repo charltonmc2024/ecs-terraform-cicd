@@ -25,7 +25,7 @@ Pure decision logic lives in `release/ci_gates.py` (standard library only, no AW
 | Scan is three days old at 2026-11-30 (observed) | It fails the approved 24-hour window. `sha-f01d063` cannot be reused on its scan. |
 | Default build yields an index with attestation, `--provenance=false` yields a single manifest that scans (reported, historical) | The manifest check rejects any index. No new experiment is run. |
 | The shared push policy is also attached to `jenkins-ecr-pushers` (reported) | Labels and tags cannot prove who built an image. See section 8. |
-| Terraform state holds the role, the push policy and attachment, the inline policy and the data role. The profile and pending resources are absent (observed) | The profile is a new import. The pending resources stay unapplied. |
+| Terraform state holds the role, the push policy and attachment, the inline policy and the data role. The profile and the networking, tag-management and routing resources were absent when observed (historical; all four policy pairs are now verified as deployed) | The profile is a new import. The Jenkins policy resources are not altered by this feature. |
 
 ## 3. IAM design
 
