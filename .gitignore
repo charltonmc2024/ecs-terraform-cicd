@@ -160,3 +160,25 @@ Jenkinsfile.backup*
 edit_jenkinsfile*.py
 # Local Terraform refactoring backups
 /terraform-refactor-backup/
+
+# ==========================================
+# Additional IAM Roles Anywhere Protection
+# ==========================================
+
+# Certificates and private key formats
+*.crt
+*.csr
+*.der
+*.cer
+*.p7b
+*.p7c
+*.pkcs8
+
+# Additional Terraform artifacts
+*.tfplan.*
+*.tfstatebackup
+
+# Jenkins secrets and credentials
+secrets/
+secret.key*
+credentials.xml
