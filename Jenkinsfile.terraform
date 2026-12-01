@@ -1,6 +1,12 @@
 pipeline {
     agent any
 
+    options {
+        // Serialize runs. The downstream job is also protected by the S3 state lock.
+        disableConcurrentBuilds()
+        timeout(time: 15, unit: 'MINUTES')
+    }
+
     parameters {
         string(
             name: 'IMAGE_TAG',
@@ -10,13 +16,6 @@ pipeline {
     }
 
     stages {
-        stage('Checkout GitHub') {
-            steps {
-                git branch: 'main',
-                    url: 'https://github.com/charltonmc2024/ecs-terraform-cicd.git'
-            }
-        }
-
         stage('Validate Image Tag') {
             steps {
                 script {
@@ -32,6 +31,31 @@ pipeline {
 
                     echo "Validated image tag: ${env.DEPLOY_IMAGE_TAG}"
                 }
+            }
+        }
+
+        stage('Pin Source Revision') {
+            // Jenkins performs one default SCM checkout of main, and this stage then
+            // moves the workspace to the commit that built the image. The
+            // Jenkinsfile.terraform script itself is still loaded from main before this point.
+            steps {
+                sh '''
+                    set -eu
+
+                    HEX="${DEPLOY_IMAGE_TAG#sha-}"
+
+                    # Fails when the prefix is unknown or ambiguous.
+                    FULL_SHA="$(git rev-parse --verify "${HEX}^{commit}")"
+
+                    # The commit must be part of origin/main history.
+                    git merge-base --is-ancestor "$FULL_SHA" origin/main
+
+                    git checkout --force --detach "$FULL_SHA"
+                    test "$(git rev-parse HEAD)" = "$FULL_SHA"
+
+                    echo "Image tag: $DEPLOY_IMAGE_TAG"
+                    echo "Planning source commit: $FULL_SHA"
+                '''
             }
         }
 
@@ -89,22 +113,42 @@ pipeline {
                         dir('ecs-terraform/envs/dev') {
                             sh '''
                                 set -eu
+                                umask 077
+
+                                # Fail early if the credential file or image tag is missing. Contents are never printed.
+                                if [ ! -f "$TFVARS_FILE" ] || [ ! -r "$TFVARS_FILE" ] || [ ! -s "$TFVARS_FILE" ]; then
+                                    echo "ERROR: TFVARS_FILE is missing, unreadable or empty"
+                                    exit 1
+                                fi
+                                if [ -z "${DEPLOY_IMAGE_TAG:-}" ]; then
+                                    echo "ERROR: DEPLOY_IMAGE_TAG is not set"
+                                    exit 1
+                                fi
 
                                 echo "=== Terraform Plan ==="
-                                echo "Image tag: $TF_VAR_image_tag"
+                                echo "Image tag: $DEPLOY_IMAGE_TAG"
 
+                                # -var comes after -var-file so the tfvars file cannot override the image tag.
                                 terraform plan \
                                     -input=false \
                                     -no-color \
+                                    -lock-timeout=120s \
                                     -var-file="$TFVARS_FILE" \
-                                    -out=tfplan-ci
+                                    -var="image_tag=$DEPLOY_IMAGE_TAG"
 
-                                echo "=== Terraform plan saved ==="
+                                echo "=== Terraform plan completed (no plan file saved) ==="
                             '''
                         }
                     }
                 }
             }
+        }
+    }
+
+    post {
+        always {
+            // Remove any plan file left by earlier versions of this pipeline.
+            sh 'rm -f -- ecs-terraform/envs/dev/tfplan-ci'
         }
     }
 }
