@@ -1,0 +1,153 @@
+# Copy to terraform.tfvars (gitignored) and adjust. In Jenkins this content is
+# supplied through the file credential `ecs-dev-terraform-tfvars`.
+# Never put secret values here. image_tag is supplied by the pipeline
+# through TF_VAR_image_tag and must not be set in this file.
+# =============================================================================
+# EruditionTX - ECS DEV Environment
+# =============================================================================
+# Terraform configuration values for the development environment.
+#
+# MongoDB Atlas is managed outside Terraform.
+# MongoDB credentials are stored securely in AWS Secrets Manager.
+# Only secret ARNs are referenced here; never store passwords or MongoDB
+# connection strings in this file.
+#
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# 1. Application and AWS region
+# -----------------------------------------------------------------------------
+
+app_name    = "eruditiontx-app"
+environment = "ecs-dev"
+aws_region  = "us-east-1"
+
+owner = "platform-engineering"
+
+# -----------------------------------------------------------------------------
+# 2. VPC and subnet configuration
+# -----------------------------------------------------------------------------
+# Two public subnets and two private subnets.
+# ECS Fargate application tasks will run in private subnets.
+
+vpc_cidr             = "10.0.0.0/16"
+public_subnet_cidr1  = "10.0.1.0/24"
+public_subnet_cidr2  = "10.0.3.0/24"
+private_subnet_cidr1 = "10.0.2.0/24"
+private_subnet_cidr2 = "10.0.4.0/24"
+
+# -----------------------------------------------------------------------------
+# 3. NAT Gateway and VPC endpoints
+# -----------------------------------------------------------------------------
+# Enable outbound internet access for private ECS tasks through one NAT Gateway.
+#
+# After deployment, retrieve the NAT Gateway's Elastic IP address and add
+# that address as a /32 entry in MongoDB Atlas Network Access.
+#
+# Do not allowlist 0.0.0.0/0.
+#
+# The S3 Gateway endpoint enables private routing to Amazon S3.
+#
+# NAT Gateway hourly and data processing charges apply after deployment.
+
+enable_nat_gateway   = true
+enable_vpc_endpoints = false
+
+# -----------------------------------------------------------------------------
+# 4. MongoDB Atlas connection secrets
+# -----------------------------------------------------------------------------
+# Atlas cluster: external; managed outside Terraform
+# Atlas region: AWS us-east-1
+#
+# The Next.js landing page does not connect to MongoDB and needs no database
+# credentials. No MongoDB secret is injected into its ECS task, and the task
+# execution role is not granted access to one, so both variables below are null.
+#
+# A Secrets Manager secret for the Atlas connection URI was created earlier,
+# outside Terraform. It is intentionally not referenced here and is not modified.
+# The future FastAPI service will use its own dedicated read-only secrets,
+# supplied through separate variables.
+
+app_secret_arn = null
+
+staff_admin_secret_arn = null
+
+# -----------------------------------------------------------------------------
+# 5. MongoDB Atlas database names
+# -----------------------------------------------------------------------------
+
+db_name             = "teacher_student_db"
+staff_admin_db_name = "admin_staff_mongodb"
+
+# -----------------------------------------------------------------------------
+# 6. ECS Fargate backend
+# -----------------------------------------------------------------------------
+# Next.js listens on port 3000.
+# The Application Load Balancer uses / for health checks.
+
+container_port    = 3000
+health_check_path = "/"
+
+
+# -----------------------------------------------------------------------------
+# 7. Application image and ECS deployment
+# -----------------------------------------------------------------------------
+# Jenkins builds and pushes the Docker image to Amazon ECR.
+#
+# Jenkins supplies the immutable Git SHA image tag to Terraform using:
+# TF_VAR_image_tag="sha-<git-commit>"
+#
+# Do not hardcode image_tag in terraform.tfvars.
+#
+# Bootstrap configuration:
+# desired_count = 0 prevents ECS from launching application tasks.
+#
+# Before starting ECS tasks:
+# 1. Verify the Docker image exists in ECR.
+# 2. Pass the image tag from Jenkins to Terraform.
+# 3. Set desired_count = 1 and min_capacity = 1.
+# 4. Review the Terraform plan before applying.
+
+desired_count = 0
+min_capacity  = 0
+
+
+# -----------------------------------------------------------------------------
+# 8. ECR image security
+# -----------------------------------------------------------------------------
+# Immutable tags prevent overwriting published container images.
+# Jenkins CI/CD will eventually publish images using Git SHA tags.
+
+image_tag_mutability = "IMMUTABLE"
+
+# -----------------------------------------------------------------------------
+# 9. Observability
+# -----------------------------------------------------------------------------
+# CloudWatch log retention: 7 days.
+# SNS alarm notifications are disabled in DEV.
+
+log_retention_days = 7
+
+enable_observability_sns = false
+observability_sns_email  = ""
+# -----------------------------------------------------------------------------
+# 10. Security (WAF / CloudTrail / EventBridge / SNS)
+# -----------------------------------------------------------------------------
+# Cost-optimized: every optional security capability is OFF by default so the
+# DEV baseline adds no billable security resource. Enable individually, with an
+# intentional plan review, when needed. security_alerts_email is operational
+# config, never a secret; leave empty to create the SNS topic with no
+# subscription (only relevant once enable_security_alerts = true).
+
+enable_waf             = false
+enable_cloudtrail      = false
+enable_security_alerts = false
+security_alerts_email  = ""
+
+
+# FastAPI ECS bootstrap configuration
+api_image_tag          = "latest" # use an immutable sha-<git sha> tag when deploying the API
+api_container_port     = 8080
+api_desired_count      = 0
+api_mongodb_secret_arn = null # set to the Secrets Manager secret ARN (not its value) when the API service is enabled
+api_key_secret_arn     = null
