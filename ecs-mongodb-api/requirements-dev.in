@@ -1,0 +1,7 @@
+# Development/test dependencies (offline tests only; no Atlas connection).
+# Compiled to requirements-dev.txt. Runtime versions stay identical to the
+# production lock because requirements.txt is applied as a constraint.
+-r requirements.in
+-c requirements.txt
+pytest>=8.3,<9.0
+httpx>=0.28,<1.0

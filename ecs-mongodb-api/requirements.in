@@ -1,0 +1,20 @@
+# Runtime dependency INPUT for the read-only MongoDB demo API.
+# Do not install from this file. requirements.txt is the hash-locked output that the
+# Dockerfile installs.
+#
+# Regenerate both lock files with the toolchain that produced them: Python 3.12 (the
+# image's Python), pip 26.3 and pip-tools 7.7.0. Run from this directory with the same
+# base image the Dockerfile uses (no host Python or global install needed):
+#   docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/w" -w /w \
+#     python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 sh -c '
+#       python -m venv /tmp/pt && /tmp/pt/bin/pip install -q "pip==26.3" "pip-tools==7.7.0" &&
+#       /tmp/pt/bin/pip-compile --quiet --generate-hashes --strip-extras --allow-unsafe --no-header \
+#         --output-file=requirements.txt requirements.in &&
+#       /tmp/pt/bin/pip-compile --quiet --generate-hashes --strip-extras --allow-unsafe --no-header \
+#         --output-file=requirements-dev.txt requirements-dev.in'
+# Add --upgrade (or --upgrade-package <name>) to the pip-compile calls to take newer
+# versions, then run the tests and the container smoke test and review the diff.
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.34,<1.0
+pymongo>=4.10,<5.0
+pydantic>=2.11,<3.0

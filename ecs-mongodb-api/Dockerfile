@@ -1,32 +1,32 @@
 # Read-only MongoDB demo API. Non-root, no secrets baked in.
-FROM python:3.12-slim AS base
-
-# PYTHONDONTWRITEBYTECODE prevents .pyc generation at runtime; no telemetry/buffering issues.
+# Base image pinned by digest (python:3.12-slim index digest). Refresh it deliberately
+# when taking base-image security updates, then rebuild and run the smoke test.
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
-
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /app
-
-# Install runtime deps first for layer caching.
+# Hash-locked runtime dependencies (see requirements.in). Wheels only, so the build
+# needs no compiler and cannot run a package's build script.
 COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
-
+RUN pip install --require-hashes --only-binary=:all: -r requirements.txt
 # Create the non-root user BEFORE copying source so ownership can be set on copy.
 RUN useradd --create-home --uid 10001 appuser
-
-# Copy application source owned by the non-root user. Host files may be mode 600;
-# COPY would otherwise carry that through and appuser could not read them.
+# Host files may be mode 600; COPY would otherwise carry that through and appuser
+# could not read them.
 COPY --chown=appuser:appuser app ./app
-
-# Normalize read/traverse permissions on the copied application source only
-# (files readable, directories traversable; no write bit added).
+# Files readable, directories traversable; no write bit added.
 RUN chmod -R a+rX /app/app
-
 USER appuser
-
+# Port 8080 is fixed: the ECS task definition, target group and security groups use it.
+# The app does not read PORT to choose the listen port, so none is exposed here.
 EXPOSE 8080
-
+# /health is unauthenticated and never touches MongoDB, so a database outage does not
+# restart-loop the container. ECS and the ALB use their own checks; this one serves
+# docker run and the CI smoke test. Standard library only (no curl in slim).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4)"]
 # MONGODB_URI and API_KEY are provided at runtime (Secrets Manager in ECS),
-# never built into the image. The container runs the ASGI server bound to 0.0.0.0.
+# never built into the image.
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]

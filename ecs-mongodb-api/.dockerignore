@@ -10,3 +10,7 @@ tests/
 .git/
 .gitignore
 requirements-dev.txt
+scripts/
+*.in
+Dockerfile
+.dockerignore

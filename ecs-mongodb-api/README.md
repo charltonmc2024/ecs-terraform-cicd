@@ -33,12 +33,12 @@ deterministically by `_id`, and return:
 
 ## Local development (offline-friendly)
 
-Create the venv and install dev deps:
+Create the venv and install the hash-locked dev deps (use Python 3.12, which matches the image):
 
     cd ecs-mongodb-api
     python3 -m venv .venv
     . .venv/bin/activate
-    pip install -r requirements-dev.txt
+    pip install --require-hashes -r requirements-dev.txt
 
 Run the offline test suite (no Atlas connection; fake in-memory DB):
 
