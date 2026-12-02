@@ -1,11 +1,12 @@
 # CI/CD security controls (DEV)
 
-Status of the Jenkins pipelines for the development environment. It is derived from `Jenkinsfile`, `Jenkinsfile.terraform` and the Terraform in this repository. It separates three states: controls implemented in code, controls verified by a real run, and controls that are only planned. A control is listed as runtime-verified only when a recorded run or AWS check shows it working.
+Status of the Jenkins pipelines for the development environment. It is derived from `Jenkinsfile`, `Jenkinsfile.terraform`, `Jenkinsfile.api` and the Terraform in this repository. It separates three states: controls implemented in code, controls verified by a real run, and controls that are only planned. A control is listed as runtime-verified only when a recorded run or AWS check shows it working.
 
-Two pipelines exist:
+Three pipelines exist:
 
 - `Jenkinsfile` builds, tests and pushes the Next.js image to ECR, then starts the `erudition-terraform` job.
-- `Jenkinsfile.terraform` runs `terraform init`, `validate` and `plan` for `ecs-terraform/envs/dev`. Neither pipeline runs `terraform apply`.
+- `Jenkinsfile.terraform` runs `terraform init`, `validate` and `plan` for `ecs-terraform/envs/dev`. Neither of those two pipelines runs `terraform apply`.
+- `Jenkinsfile.api` tests, builds and publishes the FastAPI image (`ecs-mongodb-api`) to the DEV API ECR repository. It is implemented but has not run in Jenkins yet, because no `erudition-api-ci` job exists. It does not trigger Terraform and does not deploy.
 
 ## Implemented in code
 
@@ -27,6 +28,20 @@ Two pipelines exist:
 | Roles Anywhere trust policy for `JenkinsECRPushDevRole` is parameterized (trust anchor, issuer and subject) and matches the live role | An administrator-run `terraform plan` returned exit code 0 (no changes) |
 | No IAM role-lifecycle permissions on `JenkinsTerraformDevRole` (`iam:CreateRole`, `iam:DeleteRole`, `iam:UpdateAssumeRolePolicy`, `iam:AttachRolePolicy`, `iam:DetachRolePolicy`). The only IAM action is `iam:GetRole`. | Verified read-only against AWS on 2026-11-30 |
 
+### FastAPI pipeline (`Jenkinsfile.api`), implemented, pending Jenkins runtime testing
+
+| Control | Where |
+|---|---|
+| Top-level `agent none`, `disableConcurrentBuilds()`, 30 minute overall and 20 minute CI-stage timeouts, one SCM checkout | `Jenkinsfile.api` |
+| Repository, branch, `GIT_COMMIT` and ancestor-of-`origin/main` checks, plus a tool and file check, before any build | stage "Verify Checkout and Tools" |
+| Unit tests in a throwaway container from the same digest-pinned `python:3.14-slim` image the Dockerfile uses. Dependencies install with `--require-hashes --only-binary=:all:`, then `pip check` and pytest with JUnit output. The container runs as the Jenkins user with all capabilities dropped and no database settings. At least 76 tests must run. | stage "Python Dependencies and Unit Tests" |
+| Image tag `sha-<7 lowercase hex>` from the checked-out commit, validated, with a build-specific local image name | stage "Prepare Immutable Image Tag" |
+| `docker build --pull --no-cache --provenance=false`, with checks for the non-root user, port 8080 and a HEALTHCHECK | stage "Docker Build" |
+| Smoke test in a uniquely named container with a synthetic per-build key, `API_PREFIX=/v1`, no `MONGODB_URI`, no published ports, bounded waits and trap cleanup. It requires a healthy HEALTHCHECK, UID 10001, and HTTP 200 (`/health`), 401 (`/v1/ready` without key), 503 (`/v1/ready` with key) and 404 (`/ready`). | stage "Container Smoke Test" |
+| Roles Anywhere profile, with the STS account compared to a Jenkins credential and the assumed role name checked. No static keys. | stages "AWS Authentication" and "Publish Image to ECR" |
+| ECR lookup that treats only `ImageNotFoundException` as a missing tag. Any other error fails the build. Push only when the tag is absent, with a temporary mode-700 `DOCKER_CONFIG`, bounded retries, and the pushed manifest digest compared with the digest ECR reports. Target repository `eruditiontx-app-ecs-dev-api` only. | stage "Publish Image to ECR" |
+| Cleanup of containers and images labelled with this build and of the work directory, even after a failure | stage `post` |
+
 ## Runtime-verified
 
 Evidence comes from Jenkins builds on 2026-11-30 and 2026-12-02: `erudition-app-ci` #20 and #21, and `erudition-terraform` #6, #7, #8 and #9.
@@ -47,7 +62,18 @@ Evidence comes from Jenkins builds on 2026-11-30 and 2026-12-02: `erudition-app-
 | Temporary Docker credential directory is removed | Not observed directly. No temporary directories from the build remain under `/tmp`. The credential directory's own location is not logged. |
 | IAM state of `JenkinsTerraformDevRole` and `JenkinsECRPushDevRole` | Verified read-only against AWS on 2026-11-30 (see the rows above). |
 
+### FastAPI container hardening, IAM and Roles Anywhere (2026-12-02)
+
+| Control | Evidence |
+|---|---|
+| Hash-locked Python dependencies, a digest-pinned base image, UID 10001, port 8080 and a stdlib HEALTHCHECK | Local run only, not in Jenkins. This was first verified on Python 3.12, then re-verified on Python 3.14 (see the next row). |
+| Python 3.14 runtime for the FastAPI demo API (CPython 3.14.10, standard build, base `python:3.14-slim@sha256:f57c4c23…0a604`). It aligns the demo API with the `eruditiontx-services-mvp` backend, which targets Python 3.14. | Local run only, not in Jenkins. With the unchanged locked versions (30 packages, wheels only, 7 with `cp314`/`abi3` wheels), 76 tests passed with 1 warning (the same Starlette `httpx` deprecation), `pip check` was clean, and the image built (251 MB, 249 MB on 3.12). It ran as UID 10001 with `--network none`, became healthy, and returned 200, 401, 503 and 404 on the smoke checks. Regenerating both lockfiles with pip 26.3 and pip-tools 7.7.0 on Python 3.14 gave the same packages, versions and hashes, and a second regeneration was identical. |
+| `JenkinsECRPushDevPolicy` allows the seven push actions on the API repository and keeps the existing frontend statement | An administrator applied the saved plan (0 added, 1 changed, 0 destroyed). The live policy equals the repository JSON, and a fresh plan returned exit code 0 with no changes. IAM simulation allowed all seven actions on both repositories and denied image deletion, repository create and delete, unrelated repositories, API scan-read and IAM lifecycle actions. |
+| The Jenkins session authenticates as `JenkinsECRPushDevRole` and can read both repositories | Reported by the administrator from the Jenkins host with the `jenkins-rolesanywhere` profile: STS succeeded, the frontend repository had 1 image and the API repository 0, and ECR authorization token retrieval passed. This was a manual check, not a pipeline run. |
+
 ## Implemented in code, not yet runtime-verified
+
+Every control in the FastAPI pipeline table above is in this group until `erudition-api-ci` has run successfully. Nothing has been pushed to the API repository yet, and the Python 3.14 container checks above ran locally. The static checks of `Jenkinsfile.api` were Groovy syntax, shell syntax, and a local run of its test, build and smoke blocks. The authentication and ECR publishing blocks were not run.
 
 | Control | Notes |
 |---|---|
@@ -62,6 +88,10 @@ Evidence comes from Jenkins builds on 2026-11-30 and 2026-12-02: `erudition-app-
 
 | Control | Where it is specified |
 |---|---|
+| Dependency vulnerability gate (`pip-audit`) and image scan gate (Trivy) for the FastAPI image | Deferred to the shared CI security phase |
+| ECR scan-result gate for the API repository. It needs `ecr:DescribeImageScanFindings` on the API repository, which is currently denied. | Future IAM change to `JenkinsECRScanReadDevPolicy` |
+| Independent release coordination of `APP_IMAGE_TAG`, `API_IMAGE_TAG` and `INFRA_GIT_SHA`, an ECR tag preflight in the Terraform job, and an API-to-Terraform trigger | Future design. `Jenkinsfile.api` deliberately does not trigger Terraform. |
+| Cleanup of the legacy IAM user `jenkins-ecr-ci`, its MFA device and the group `jenkins-ecr-pushers`. The user has no usable credentials, and the group still carries the ECR push policy. | Deferred IAM cleanup |
 | `npm audit` gate | `.kiro/specs/ci-security-gates` |
 | ECR scan-result gate. The scan runs on push, but no stage reads the findings. | `.kiro/specs/ci-security-gates` |
 | Content or digest comparison when an image tag already exists | `.kiro/specs/ci-security-gates` |
@@ -70,6 +100,10 @@ Evidence comes from Jenkins builds on 2026-11-30 and 2026-12-02: `erudition-app-
 | `terraform fmt -check` and a plan review step in the Terraform job | not specified yet |
 
 ## Things to know when operating the pipelines
+- `Jenkinsfile.api` needs a Jenkins string credential `erudition-aws-account-id` holding the expected AWS account ID, and a pipeline job that uses it. Keep exactly one job on this file.
+- When the `sha-<7 hex>` tag already exists in the API repository, `Jenkinsfile.api` reuses the published image and pushes nothing. It does not prove the new build is identical to it, and a rebuild of the same commit is not bit-for-bit reproducible. A content comparison is still planned.
+- `JenkinsECRPushDevPolicy` is shared by `JenkinsECRPushDevRole`, the Roles Anywhere profile `JenkinsECRPushDevProfile` and the group `jenkins-ecr-pushers`. A change to it reaches all three.
+- The ECR push policy hardcodes the AWS account ID in its repository ARNs.
 
 - The pipeline definitions are read from the `main` branch on GitHub, so protect that branch.
 - The "AWS Authentication" stage prints `aws sts get-caller-identity`, which includes the account ID and role session ARN. Restrict who can read console output.

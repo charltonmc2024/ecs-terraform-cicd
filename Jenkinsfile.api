@@ -1,0 +1,545 @@
+// FastAPI (ecs-mongodb-api) CI pipeline.
+// Builds, tests and publishes an immutable image to the DEV API ECR repository.
+// It does not trigger Terraform and does not deploy. Release coordination with the
+// frontend image and Terraform is a separate, later design.
+//
+// Jenkins prerequisites (configured in the Jenkins UI, not in this repository):
+//   - String credential 'erudition-aws-account-id' holding the expected AWS account ID.
+//   - AWS CLI profile 'jenkins-rolesanywhere' in /var/lib/jenkins/.aws/config.
+//   - The Jenkins user can run docker.
+pipeline {
+    // No top-level agent: the executor is held only by the CI stage.
+    agent none
+    options {
+        // Serializes runs of this job only. It does not cover other jobs that use
+        // the same Jenkinsfile, so keep a single job on this file.
+        disableConcurrentBuilds()
+        timeout(time: 30, unit: 'MINUTES')
+    }
+    environment {
+        API_DIR = 'ecs-mongodb-api'
+        ECR_REPOSITORY = 'eruditiontx-app-ecs-dev-api'
+        LOCAL_IMAGE_REPO = 'erudition-api-ci'
+        EXPECTED_ROLE_NAME = 'JenkinsECRPushDevRole'
+        EXPECTED_REPO_PATH = 'charltonmc2024/ecs-terraform-cicd'
+        // Guards against silent test-collection regressions. Raise it when tests are added.
+        EXPECTED_MIN_TESTS = '76'
+        // Work files for this build live here, outside the Docker build context.
+        CI_DIR = '.ci-api'
+    }
+    stages {
+        stage('CI') {
+            agent any
+            options {
+                timeout(time: 20, unit: 'MINUTES')
+            }
+            stages {
+                stage('Verify Checkout and Tools') {
+                    steps {
+                        sh '''
+                            set -eu
+                            echo "=== Verifying repository ==="
+                            ORIGIN_URL="$(git remote get-url origin)"
+                            case "$ORIGIN_URL" in
+                                *"$EXPECTED_REPO_PATH"|*"$EXPECTED_REPO_PATH.git") ;;
+                                *)
+                                    echo "ERROR: unexpected Git remote"
+                                    exit 1
+                                    ;;
+                            esac
+                            if [ -n "${GIT_BRANCH:-}" ]; then
+                                case "$GIT_BRANCH" in
+                                    main|origin/main|*/main) ;;
+                                    *)
+                                        echo "ERROR: unexpected branch: $GIT_BRANCH"
+                                        exit 1
+                                        ;;
+                                esac
+                            else
+                                echo "GIT_BRANCH is not set; relying on the origin/main ancestry check"
+                            fi
+
+                            echo "=== Verifying checked-out revision ==="
+                            HEAD_SHA="$(git rev-parse HEAD)"
+                            if [ -n "${GIT_COMMIT:-}" ]; then
+                                if [ "$GIT_COMMIT" != "$HEAD_SHA" ]; then
+                                    echo "ERROR: workspace HEAD does not match the revision Jenkins checked out"
+                                    exit 1
+                                fi
+                            else
+                                echo "GIT_COMMIT is not set; skipping comparison with the Jenkins checkout record"
+                            fi
+                            if ! git merge-base --is-ancestor "$HEAD_SHA" origin/main; then
+                                echo "ERROR: checked-out revision is not part of origin/main"
+                                exit 1
+                            fi
+                            echo "Verified revision: $HEAD_SHA"
+
+                            echo "=== Verifying required tools ==="
+                            for tool in git docker aws timeout od tr sed grep; do
+                                if ! command -v "$tool" >/dev/null 2>&1; then
+                                    echo "ERROR: required tool not found: $tool"
+                                    exit 1
+                                fi
+                            done
+                            docker version --format 'Docker client {{.Client.Version}}, server {{.Server.Version}}'
+                            aws --version
+
+                            echo "=== Verifying FastAPI files ==="
+                            for f in Dockerfile requirements.txt requirements-dev.txt app/main.py app/routers/health.py tests/conftest.py; do
+                                if [ ! -f "$API_DIR/$f" ]; then
+                                    echo "ERROR: missing $API_DIR/$f"
+                                    exit 1
+                                fi
+                            done
+                            if ! grep -Eq '^FROM python:3\\.14-slim@sha256:[0-9a-f]{64}$' "$API_DIR/Dockerfile"; then
+                                echo "ERROR: Dockerfile base image is not a digest-pinned python:3.14-slim"
+                                exit 1
+                            fi
+                            echo "=== Checkout and tools verified ==="
+                        '''
+                    }
+                }
+                stage('Python Dependencies and Unit Tests') {
+                    steps {
+                        sh '''
+                            set -eu
+                            # The test image is the exact digest-pinned base image the Dockerfile uses.
+                            PYTHON_IMAGE="$(sed -n 's/^FROM \\(python:3\\.14-slim@sha256:[0-9a-f]\\{64\\}\\)$/\\1/p' "$API_DIR/Dockerfile")"
+                            if [ -z "$PYTHON_IMAGE" ]; then
+                                echo "ERROR: could not read the pinned base image from the Dockerfile"
+                                exit 1
+                            fi
+                            echo "Test image: $PYTHON_IMAGE"
+                            RESULTS="$PWD/$CI_DIR/test-results"
+                            rm -rf "$PWD/$CI_DIR"
+                            mkdir -p "$RESULTS"
+                            TEST_CONTAINER="erudition-api-test-$BUILD_NUMBER-$$"
+                            trap 'docker rm -f "$TEST_CONTAINER" >/dev/null 2>&1 || true' EXIT
+                            # Without this, an abort signal skips the EXIT trap.
+                            trap 'exit 143' TERM INT HUP
+
+                            timeout 300 docker pull "$PYTHON_IMAGE" >/dev/null
+
+                            echo "=== Installing locked dependencies and running tests in a container ==="
+                            # Runs as the Jenkins user so result files are not root-owned. The source is
+                            # mounted read-only and copied inside the container. No database settings
+                            # are passed; the tests use an in-memory fake database.
+                            timeout 600 docker run --name "$TEST_CONTAINER" \
+                                --label "ci.build=$BUILD_TAG" \
+                                --user "$(id -u):$(id -g)" \
+                                --cap-drop ALL --security-opt no-new-privileges \
+                                --memory 1g \
+                                --tmpfs /tmp:rw,exec,nosuid,size=512m \
+                                -e HOME=/tmp \
+                                -e PIP_NO_CACHE_DIR=1 \
+                                -e PIP_DISABLE_PIP_VERSION_CHECK=1 \
+                                -e PYTHONDONTWRITEBYTECODE=1 \
+                                -v "$PWD/$API_DIR:/src:ro" \
+                                -v "$RESULTS:/results" \
+                                "$PYTHON_IMAGE" sh -eu -c '
+                                    python -V
+                                    case "$(python -V)" in "Python 3.14."*) ;; *) echo "ERROR: expected Python 3.14"; exit 1;; esac
+                                    cp -r /src /tmp/w
+                                    cd /tmp/w
+                                    python -m venv /tmp/v
+                                    /tmp/v/bin/python -m pip install --require-hashes --only-binary=:all: -r requirements-dev.txt
+                                    /tmp/v/bin/python -m pip check
+                                    /tmp/v/bin/python -m pytest -q -p no:cacheprovider --junitxml=/results/junit.xml
+                                '
+
+                            echo "=== Checking test results ==="
+                            JUNIT="$RESULTS/junit.xml"
+                            if [ ! -s "$JUNIT" ]; then
+                                echo "ERROR: JUnit report is missing"
+                                exit 1
+                            fi
+                            SUITE="$(grep -o '<testsuite [^>]*>' "$JUNIT" | head -1)"
+                            TESTS="$(printf '%s' "$SUITE" | sed -n 's/.* tests="\\([0-9]*\\)".*/\\1/p')"
+                            FAILURES="$(printf '%s' "$SUITE" | sed -n 's/.* failures="\\([0-9]*\\)".*/\\1/p')"
+                            ERRORS="$(printf '%s' "$SUITE" | sed -n 's/.* errors="\\([0-9]*\\)".*/\\1/p')"
+                            echo "tests=$TESTS failures=$FAILURES errors=$ERRORS (minimum expected tests: $EXPECTED_MIN_TESTS)"
+                            if [ -z "$TESTS" ] || [ "$TESTS" -lt "$EXPECTED_MIN_TESTS" ]; then
+                                echo "ERROR: fewer tests ran than expected"
+                                exit 1
+                            fi
+                            if [ "${FAILURES:-1}" -ne 0 ] || [ "${ERRORS:-1}" -ne 0 ]; then
+                                echo "ERROR: test failures or errors reported"
+                                exit 1
+                            fi
+                        '''
+                    }
+                    post {
+                        always {
+                            // Publish whatever report exists, including after a failed test run.
+                            junit allowEmptyResults: true, testResults: '.ci-api/test-results/junit.xml'
+                        }
+                    }
+                }
+                stage('Prepare Immutable Image Tag') {
+                    steps {
+                        script {
+                            env.GIT_SHA = sh(
+                                script: 'git rev-parse --short=7 HEAD',
+                                returnStdout: true
+                            ).trim()
+                            env.IMAGE_TAG = "sha-${env.GIT_SHA}"
+                            if (!(env.IMAGE_TAG ==~ /^sha-[0-9a-f]{7}$/)) {
+                                error("Invalid Docker image tag: ${env.IMAGE_TAG}")
+                            }
+                            // Build-specific local name, so cleanup can never touch another image.
+                            env.LOCAL_IMAGE = "${env.LOCAL_IMAGE_REPO}:${env.IMAGE_TAG}-${env.BUILD_NUMBER}"
+                        }
+                        echo "Prepared image tag: ${env.IMAGE_TAG}"
+                        echo "Local build image: ${env.LOCAL_IMAGE}"
+                    }
+                }
+                stage('Docker Build') {
+                    steps {
+                        sh '''
+                            set -eu
+                            echo "=== Building FastAPI Docker image ==="
+                            FULL_SHA="$(git rev-parse HEAD)"
+                            docker build --pull --no-cache --provenance=false \
+                                --label "ci.build=$BUILD_TAG" \
+                                --label "org.opencontainers.image.revision=$FULL_SHA" \
+                                -t "$LOCAL_IMAGE" "$API_DIR"
+                            echo "=== Verifying image configuration ==="
+                            test "$(docker image inspect --format '{{.Config.User}}' "$LOCAL_IMAGE")" = "appuser"
+                            docker image inspect --format '{{json .Config.ExposedPorts}}' "$LOCAL_IMAGE" | grep -q '8080/tcp'
+                            docker image inspect --format '{{if .Config.Healthcheck}}present{{end}}' "$LOCAL_IMAGE" | grep -q present
+                            echo "=== Docker image built: $LOCAL_IMAGE ==="
+                        '''
+                    }
+                }
+                stage('Container Smoke Test') {
+                    steps {
+                        sh '''
+                            set -eu
+                            set +x
+                            echo "=== Container smoke test ==="
+                            CONTAINER="erudition-api-smoke-$BUILD_NUMBER-$$"
+                            WORK="$(mktemp -d)"
+                            trap 'docker rm -f "$CONTAINER" >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
+                            trap 'exit 143' TERM INT HUP
+
+                            # Synthetic, per-build key. No database settings are provided.
+                            SYNTHETIC_KEY="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \\n')"
+                            if [ "${#SYNTHETIC_KEY}" -ne 32 ]; then
+                                echo "ERROR: could not generate the synthetic API key"
+                                exit 1
+                            fi
+                            # No published ports and --network none: the checks use only the loopback
+                            # interface inside the container (docker exec), and without a database URI
+                            # the app needs no network.
+                            docker run -d --name "$CONTAINER" \
+                                --label "ci.build=$BUILD_TAG" \
+                                --network none \
+                                --cap-drop ALL --security-opt no-new-privileges \
+                                --memory 512m \
+                                -e API_KEY="$SYNTHETIC_KEY" \
+                                -e API_PREFIX=/v1 \
+                                "$LOCAL_IMAGE" >/dev/null
+                            unset SYNTHETIC_KEY
+
+                            echo "=== Waiting for the Docker HEALTHCHECK to report healthy ==="
+                            ATTEMPT=1
+                            MAX_ATTEMPTS=30
+                            while :; do
+                                RUNNING="$(docker inspect --format '{{.State.Running}}' "$CONTAINER")"
+                                HEALTH="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$CONTAINER")"
+                                echo "Attempt $ATTEMPT/$MAX_ATTEMPTS: running=$RUNNING health=$HEALTH"
+                                if [ "$HEALTH" = "healthy" ]; then
+                                    break
+                                fi
+                                if [ "$RUNNING" != "true" ] || [ "$HEALTH" = "unhealthy" ] || [ "$HEALTH" = "none" ]; then
+                                    echo "ERROR: container is not healthy"
+                                    docker logs --tail 50 "$CONTAINER" 2>&1 | sed 's/^/  | /'
+                                    exit 1
+                                fi
+                                if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+                                    echo "ERROR: container did not become healthy in time"
+                                    docker logs --tail 50 "$CONTAINER" 2>&1 | sed 's/^/  | /'
+                                    exit 1
+                                fi
+                                ATTEMPT=$((ATTEMPT + 1))
+                                sleep 3
+                            done
+
+                            echo "=== Verifying non-root execution ==="
+                            UID_IN_CONTAINER="$(docker exec "$CONTAINER" id -u)"
+                            echo "Container UID: $UID_IN_CONTAINER"
+                            if [ "$UID_IN_CONTAINER" != "10001" ]; then
+                                echo "ERROR: expected UID 10001"
+                                exit 1
+                            fi
+
+                            # The probe runs inside the container and reads API_KEY from its own
+                            # environment, so the key is never on a command line.
+                            PROBE="$WORK/probe.py"
+cat > "$PROBE" <<'PY'
+import os
+import sys
+import urllib.error
+import urllib.request
+
+url = sys.argv[1]
+headers = {}
+if len(sys.argv) > 2 and sys.argv[2] == "--key":
+    headers["x-api-key"] = os.environ["API_KEY"]
+try:
+    print(urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=4).status)
+except urllib.error.HTTPError as error:
+    print(error.code)
+PY
+                            expect_status() {
+                                WANT="$1"
+                                LABEL="$2"
+                                shift 2
+                                GOT="$(timeout 20 docker exec -i "$CONTAINER" python - "$@" < "$PROBE")" || {
+                                    echo "ERROR: probe failed: $LABEL"
+                                    exit 1
+                                }
+                                echo "$LABEL -> $GOT (expected $WANT)"
+                                if [ "$GOT" != "$WANT" ]; then
+                                    echo "ERROR: unexpected HTTP status"
+                                    exit 1
+                                fi
+                            }
+                            echo "=== HTTP checks ==="
+                            expect_status 200 "GET /health" http://127.0.0.1:8080/health
+                            expect_status 401 "GET /v1/ready (no API key)" http://127.0.0.1:8080/v1/ready
+                            expect_status 503 "GET /v1/ready (synthetic key, no database)" http://127.0.0.1:8080/v1/ready --key
+                            expect_status 404 "GET /ready (unprefixed)" http://127.0.0.1:8080/ready
+
+                            echo "=== Checking logs for connection strings ==="
+                            # Capture first: in a pipeline a failing "docker logs" would be masked.
+                            docker logs "$CONTAINER" > "$WORK/container.log" 2>&1
+                            if grep -Eqi 'mongodb(\\+srv)?://' "$WORK/container.log"; then
+                                echo "ERROR: a connection string pattern appeared in container logs"
+                                exit 1
+                            fi
+                            echo "=== Smoke test passed ==="
+                        '''
+                    }
+                }
+                stage('AWS Authentication') {
+                    steps {
+                        withCredentials([string(credentialsId: 'erudition-aws-account-id', variable: 'EXPECTED_AWS_ACCOUNT_ID')]) {
+                            withEnv([
+                                'AWS_PROFILE=jenkins-rolesanywhere',
+                                'AWS_REGION=us-east-1',
+                                'AWS_CONFIG_FILE=/var/lib/jenkins/.aws/config'
+                            ]) {
+                                sh '''
+                                    set -eu
+                                    set +x
+                                    echo "=== Verifying AWS identity ==="
+                                    IDENTITY="$(aws sts get-caller-identity --query '[Account,Arn]' --output text)"
+                                    ACCOUNT_ID="$(printf '%s' "$IDENTITY" | cut -f1)"
+                                    CALLER_ARN="$(printf '%s' "$IDENTITY" | cut -f2)"
+                                    if [ -z "$EXPECTED_AWS_ACCOUNT_ID" ]; then
+                                        echo "ERROR: the expected account ID credential is empty"
+                                        exit 1
+                                    fi
+                                    if [ "$ACCOUNT_ID" != "$EXPECTED_AWS_ACCOUNT_ID" ]; then
+                                        echo "ERROR: authenticated AWS account is not the expected account"
+                                        exit 1
+                                    fi
+                                    case "$CALLER_ARN" in
+                                        "arn:aws:sts::$ACCOUNT_ID:assumed-role/$EXPECTED_ROLE_NAME/"*) ;;
+                                        *)
+                                            echo "ERROR: assumed role is not $EXPECTED_ROLE_NAME"
+                                            exit 1
+                                            ;;
+                                    esac
+                                    echo "Authenticated as role: $EXPECTED_ROLE_NAME (expected account verified)"
+                                '''
+                            }
+                        }
+                    }
+                }
+                stage('Publish Image to ECR') {
+                    steps {
+                        withCredentials([string(credentialsId: 'erudition-aws-account-id', variable: 'EXPECTED_AWS_ACCOUNT_ID')]) {
+                            withEnv([
+                                'AWS_PROFILE=jenkins-rolesanywhere',
+                                'AWS_REGION=us-east-1',
+                                'AWS_CONFIG_FILE=/var/lib/jenkins/.aws/config'
+                            ]) {
+                                sh '''
+                                    set -eu
+                                    set +x
+                                    umask 077
+                                    WORK="$(mktemp -d)"
+                                    export DOCKER_CONFIG="$WORK/docker"
+                                    mkdir -m 700 "$DOCKER_CONFIG"
+                                    trap 'rm -rf "$WORK"' EXIT
+                                    trap 'exit 143' TERM INT HUP
+
+                                    # Re-verify the identity in this stage; the registry comes from STS.
+                                    IDENTITY="$(aws sts get-caller-identity --query '[Account,Arn]' --output text)"
+                                    ACCOUNT_ID="$(printf '%s' "$IDENTITY" | cut -f1)"
+                                    CALLER_ARN="$(printf '%s' "$IDENTITY" | cut -f2)"
+                                    if [ -z "$EXPECTED_AWS_ACCOUNT_ID" ] || [ "$ACCOUNT_ID" != "$EXPECTED_AWS_ACCOUNT_ID" ]; then
+                                        echo "ERROR: authenticated AWS account is not the expected account"
+                                        exit 1
+                                    fi
+                                    case "$CALLER_ARN" in
+                                        "arn:aws:sts::$ACCOUNT_ID:assumed-role/$EXPECTED_ROLE_NAME/"*) ;;
+                                        *)
+                                            echo "ERROR: assumed role is not $EXPECTED_ROLE_NAME"
+                                            exit 1
+                                            ;;
+                                    esac
+
+                                    ECR_REGISTRY="$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+                                    ECR_IMAGE="$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+                                    echo "Repository: $ECR_REPOSITORY"
+                                    echo "Image tag: $IMAGE_TAG"
+
+                                    # Sets ECR_STATE to EXISTS, MISSING or ERROR.
+                                    # MISSING only for ImageNotFoundException; every other failure is ERROR.
+                                    ecr_lookup() {
+                                        ECR_STATE=ERROR
+                                        ECR_DIGEST=""
+                                        LOOKUP_RC=0
+                                        LOOKUP_OUT="$(aws ecr describe-images \
+                                            --repository-name "$ECR_REPOSITORY" \
+                                            --image-ids imageTag="$IMAGE_TAG" \
+                                            --region "$AWS_REGION" \
+                                            --query 'imageDetails[0].imageDigest' \
+                                            --output text 2>&1)" || LOOKUP_RC=$?
+                                        if [ "$LOOKUP_RC" -eq 0 ]; then
+                                            if printf '%s' "$LOOKUP_OUT" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+                                                ECR_STATE=EXISTS
+                                                ECR_DIGEST="$LOOKUP_OUT"
+                                            else
+                                                echo "ERROR: ECR returned an invalid digest"
+                                            fi
+                                        elif printf '%s' "$LOOKUP_OUT" | grep -q 'ImageNotFoundException'; then
+                                            ECR_STATE=MISSING
+                                        else
+                                            # Print only the AWS error code, never the full message.
+                                            CODE="$(printf '%s' "$LOOKUP_OUT" | grep -oE '[A-Za-z]+(Exception|Denied)' | head -1)"
+                                            echo "ERROR: ECR lookup failed (${CODE:-unknown error}, exit code $LOOKUP_RC)"
+                                        fi
+                                    }
+
+                                    echo "=== Checking whether the image tag exists in ECR ==="
+                                    ecr_lookup
+                                    echo "ECR tag status: $ECR_STATE"
+                                    if [ "$ECR_STATE" = "ERROR" ]; then
+                                        exit 1
+                                    fi
+
+                                    PUBLISH_MODE=""
+                                    if [ "$ECR_STATE" = "EXISTS" ]; then
+                                        PUBLISH_MODE="REUSED_EXISTING"
+                                        echo "=== Tag already exists: the previously published image is being reused ==="
+                                        echo "No push performed. The image built in this run was NOT compared with the published image."
+                                    else
+                                        echo "=== Logging in to Amazon ECR ==="
+                                        ECR_PASSWORD="$(aws ecr get-login-password --region "$AWS_REGION")"
+                                        if [ -z "$ECR_PASSWORD" ]; then
+                                            echo "ERROR: AWS returned an empty ECR login password"
+                                            exit 1
+                                        fi
+                                        printf '%s' "$ECR_PASSWORD" | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+                                        unset ECR_PASSWORD
+
+                                        docker image inspect "$LOCAL_IMAGE" >/dev/null
+                                        docker tag "$LOCAL_IMAGE" "$ECR_IMAGE"
+
+                                        echo "=== Pushing new image to ECR ==="
+                                        PUSH_LOG="$WORK/push.log"
+                                        PUSH_ATTEMPT=1
+                                        MAX_PUSH_ATTEMPTS=3
+                                        until timeout 600 docker push "$ECR_IMAGE" > "$PUSH_LOG" 2>&1; do
+                                            echo "Docker push failed (attempt $PUSH_ATTEMPT of $MAX_PUSH_ATTEMPTS)"
+                                            tail -n 5 "$PUSH_LOG" | sed 's/^/  | /'
+                                            echo "=== Checking ECR after the failed push ==="
+                                            ecr_lookup
+                                            if [ "$ECR_STATE" = "EXISTS" ]; then
+                                                echo "ERROR: the tag exists after a failed push; its identity is unverified"
+                                                exit 1
+                                            elif [ "$ECR_STATE" != "MISSING" ]; then
+                                                exit 1
+                                            fi
+                                            if [ "$PUSH_ATTEMPT" -ge "$MAX_PUSH_ATTEMPTS" ]; then
+                                                echo "ERROR: Docker push failed after $MAX_PUSH_ATTEMPTS attempts"
+                                                exit 1
+                                            fi
+                                            sleep 5
+                                            PUSH_ATTEMPT=$((PUSH_ATTEMPT + 1))
+                                        done
+                                        tail -n 3 "$PUSH_LOG" | sed 's/^/  | /'
+                                        PUSHED_DIGEST="$(grep -oE 'digest: sha256:[0-9a-f]{64}' "$PUSH_LOG" | tail -1 | cut -d' ' -f2)"
+                                        if [ -z "$PUSHED_DIGEST" ]; then
+                                            echo "ERROR: could not read the pushed manifest digest from the push output"
+                                            exit 1
+                                        fi
+                                        PUBLISH_MODE="PUSHED_NEW"
+                                        echo "=== ECR push successful ==="
+                                    fi
+
+                                    echo "=== Verifying the image digest in ECR ==="
+                                    ecr_lookup
+                                    if [ "$ECR_STATE" != "EXISTS" ]; then
+                                        echo "ERROR: the image tag is not readable in ECR after publishing"
+                                        exit 1
+                                    fi
+                                    if [ "$PUBLISH_MODE" = "PUSHED_NEW" ] && [ "$ECR_DIGEST" != "$PUSHED_DIGEST" ]; then
+                                        echo "ERROR: pushed manifest digest differs from the digest ECR reports"
+                                        exit 1
+                                    fi
+
+                                    mkdir -p "$CI_DIR"
+                                    {
+                                        echo "PUBLISH_MODE=$PUBLISH_MODE"
+                                        echo "IMAGE_DIGEST=$ECR_DIGEST"
+                                    } > "$CI_DIR/result.env"
+                                    echo "Verified ECR image digest: $ECR_DIGEST ($PUBLISH_MODE)"
+                                '''
+                            }
+                        }
+                    }
+                }
+                stage('Summary') {
+                    steps {
+                        sh '''
+                            set -eu
+                            . "./$CI_DIR/result.env"
+                            echo "=== FastAPI image summary ==="
+                            echo "Git revision:   $(git rev-parse HEAD)"
+                            echo "Image tag:      $IMAGE_TAG"
+                            echo "ECR repository: $ECR_REPOSITORY"
+                            echo "Image digest:   $IMAGE_DIGEST"
+                            echo "Publish mode:   $PUBLISH_MODE"
+                            if [ "$PUBLISH_MODE" = "REUSED_EXISTING" ]; then
+                                echo "NOTE: the tag already existed. The published image was reused and is not verified to match this build."
+                            fi
+                            echo "No Terraform trigger and no deployment were performed."
+                        '''
+                    }
+                }
+            }
+            post {
+                always {
+                    // Removes only resources labelled with this build, plus this build's work files.
+                    sh '''
+                        set +e
+                        docker ps -aq --filter "label=ci.build=$BUILD_TAG" | while read -r id; do
+                            docker rm -f "$id" >/dev/null 2>&1
+                        done
+                        docker image ls --filter "label=ci.build=$BUILD_TAG" --format '{{.Repository}}:{{.Tag}}' | while read -r ref; do
+                            docker rmi "$ref" >/dev/null 2>&1
+                        done
+                        rm -rf -- "$CI_DIR"
+                        exit 0
+                    '''
+                }
+            }
+        }
+    }
+}
