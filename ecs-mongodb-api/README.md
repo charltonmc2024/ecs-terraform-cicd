@@ -33,7 +33,7 @@ deterministically by `_id`, and return:
 
 ## Local development (offline-friendly)
 
-Create the venv and install the hash-locked dev deps (use Python 3.12, which matches the image):
+Create the venv and install the hash-locked dev deps (use Python 3.14, which matches the image):
 
     cd ecs-mongodb-api
     python3 -m venv .venv
@@ -48,6 +48,16 @@ To run locally against a real READ-ONLY Atlas user, set MONGODB_URI and API_KEY
 in your environment (never commit them) and start the ASGI server
 (`app.main:app`) with uvicorn. `.venv/` and `.env` are gitignored and excluded
 from the Docker build context.
+
+## Python version and dependency locks
+The image and the tests use Python 3.14 (CPython 3.14.10, the standard build, not the
+free-threaded one), pinned by digest in the `Dockerfile`. This matches the
+`eruditiontx-services-mvp` backend. Runtime dependencies are locked with hashes in
+`requirements.txt` and `requirements-dev.txt` and installed with `--require-hashes` and
+`--only-binary=:all:`. To change a dependency, edit `requirements.in` or
+`requirements-dev.in` and regenerate both lock files with the command in
+`requirements.in`. To move to a newer Python 3.14 patch or base image, update the digest in
+the `Dockerfile` and the command in `requirements.in`, rerun the tests and rebuild.
 
 ## Docker
 

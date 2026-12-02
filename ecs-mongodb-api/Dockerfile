@@ -1,7 +1,9 @@
 # Read-only MongoDB demo API. Non-root, no secrets baked in.
-# Base image pinned by digest (python:3.12-slim index digest). Refresh it deliberately
-# when taking base-image security updates, then rebuild and run the smoke test.
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+# Base image pinned by digest: python:3.14-slim index digest, CPython 3.14.10 (standard,
+# not free-threaded). Python 3.14 matches the eruditiontx-services-mvp backend.
+# Refresh the digest deliberately when taking base-image security updates, then rebuild
+# and run the smoke test.
+FROM python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
