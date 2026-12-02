@@ -1,18 +1,27 @@
-
 pipeline {
-    agent any
+    // No top-level agent: the executor is held only by the CI stage and is released
+    // before the downstream Terraform pipeline is awaited.
+    agent none
+
+    options {
+        // Serialize runs of this job. This does not cover other Jenkins jobs
+        // that use the same Jenkinsfile.
+        disableConcurrentBuilds()
+        timeout(time: 40, unit: 'MINUTES')
+    }
 
     stages {
-        stage('Checkout GitHub') {
-            steps {
-                git branch: 'main',
-                    url: 'https://github.com/charltonmc2024/ecs-terraform-cicd.git'
-            }
-        }
+        stage('CI') {
+            agent any
 
-        stage('Verify Checkout') {
-            steps {
-                sh '''
+            options {
+                timeout(time: 20, unit: 'MINUTES')
+            }
+
+            stages {
+                stage('Verify Checkout') {
+                    steps {
+                        sh '''
                     echo "=== Git Repository ==="
                     git remote -v
 
@@ -21,14 +30,29 @@ pipeline {
 
                     echo "=== Repository Files ==="
                     ls -la
-                '''
-            }
-        }
+                    echo "=== Verifying Checked-Out Revision ==="
+                    HEAD_SHA="$(git rev-parse HEAD)"
+                    if [ -n "${GIT_COMMIT:-}" ]; then
+                        if [ "$GIT_COMMIT" != "$HEAD_SHA" ]; then
+                            echo "ERROR: workspace HEAD does not match the revision Jenkins checked out"
+                            exit 1
+                        fi
+                    else
+                        echo "GIT_COMMIT is not set; skipping comparison with the Jenkins checkout record"
+                    fi
+                    if ! git merge-base --is-ancestor "$HEAD_SHA" origin/main; then
+                        echo "ERROR: checked-out revision is not part of origin/main"
+                        exit 1
+                    fi
+                    echo "Verified revision: $HEAD_SHA"
+                        '''
+                    }
+                }
 
-        stage('Build Next.js') {
-            steps {
-                dir('ecs-application') {
-                    sh '''
+                stage('Build Next.js') {
+                    steps {
+                        dir('ecs-application') {
+                            sh '''
                         set -eu
 
                         echo "=== Node.js Version ==="
@@ -41,30 +65,30 @@ pipeline {
                         npm run build
 
                         echo "=== Next.js build successful ==="
-                    '''
-                }
-            }
-        }
-
-        stage('Prepare Image Tag') {
-            steps {
-                script {
-                    env.GIT_SHA = sh(
-                        script: 'git rev-parse --short=7 HEAD',
-                        returnStdout: true
-                    ).trim()
-
-                    env.IMAGE_TAG = "sha-${env.GIT_SHA}"
+                            '''
+                        }
+                    }
                 }
 
-                echo "Prepared image tag: ${env.IMAGE_TAG}"
-            }
-        }
+                stage('Prepare Image Tag') {
+                    steps {
+                        script {
+                            env.GIT_SHA = sh(
+                                script: 'git rev-parse --short=7 HEAD',
+                                returnStdout: true
+                            ).trim()
 
-        stage('Build Docker Image') {
-            steps {
-                dir('ecs-application') {
-                    sh '''
+                            env.IMAGE_TAG = "sha-${env.GIT_SHA}"
+                        }
+
+                        echo "Prepared image tag: ${env.IMAGE_TAG}"
+                    }
+                }
+
+                stage('Build Docker Image') {
+                    steps {
+                        dir('ecs-application') {
+                            sh '''
                         set -eu
 
                         echo "=== Building Next.js Docker Image ==="
@@ -75,15 +99,15 @@ pipeline {
 
                         echo "=== Docker image built successfully ==="
                         docker image inspect "$IMAGE_NAME"
-                    '''
+                            '''
+                        }
+                    }
                 }
-            }
-        }
 
-        stage('Docker Smoke Test') {
-            steps {
-                dir('ecs-application') {
-                    sh '''
+                stage('Docker Smoke Test') {
+                    steps {
+                        dir('ecs-application') {
+                            sh '''
                         set -eu
 
                         echo "=== Docker Smoke Test ==="
@@ -127,38 +151,38 @@ pipeline {
                         echo "ERROR: Application failed smoke test."
                         docker logs --tail 100 "$CONTAINER_NAME"
                         exit 1
-                    '''
+                            '''
+                        }
+                    }
                 }
-            }
-        }
 
-        stage('AWS Authentication') {
-            steps {
-                withEnv([
-            'AWS_PROFILE=jenkins-rolesanywhere',
-            'AWS_REGION=us-east-1',
-            'AWS_CONFIG_FILE=/var/lib/jenkins/.aws/config'
-        ]) {
-                    sh '''
+                stage('AWS Authentication') {
+                    steps {
+                        withEnv([
+                    'AWS_PROFILE=jenkins-rolesanywhere',
+                    'AWS_REGION=us-east-1',
+                    'AWS_CONFIG_FILE=/var/lib/jenkins/.aws/config'
+                ]) {
+                            sh '''
                         set -eu
 
                         echo "=== Verifying AWS Identity ==="
                         aws sts get-caller-identity
 
                         echo "=== AWS Authentication Successful ==="
-                    '''
+                            '''
+                        }
+                    }
                 }
-            }
-        }
 
-        stage('Push Docker Image to ECR') {
-            steps {
-                withEnv([
-            'AWS_PROFILE=jenkins-rolesanywhere',
-            'AWS_REGION=us-east-1',
-            'AWS_CONFIG_FILE=/var/lib/jenkins/.aws/config'
-        ]) {
-                    sh '''
+                stage('Push Docker Image to ECR') {
+                    steps {
+                        withEnv([
+                    'AWS_PROFILE=jenkins-rolesanywhere',
+                    'AWS_REGION=us-east-1',
+                    'AWS_CONFIG_FILE=/var/lib/jenkins/.aws/config'
+                ]) {
+                            sh '''
                         set -eu
                         set +x
 
@@ -298,28 +322,35 @@ else:
                         fi
 
                         echo "Verified ECR image digest: $IMAGE_DIGEST"
-                    '''
-                }
-            }
-        }
-
-        stage('Prepare Terraform Image Tag') {
-            steps {
-                script {
-                    if (!(env.IMAGE_TAG ==~ /^sha-[0-9a-fA-F]{7}$/)) {
-                        error("Invalid Docker image tag: ${env.IMAGE_TAG}")
+                            '''
+                        }
                     }
+                }
 
-                    env.TF_VAR_image_tag = env.IMAGE_TAG
+                stage('Prepare Terraform Image Tag') {
+                    steps {
+                        script {
+                            if (!(env.IMAGE_TAG ==~ /^sha-[0-9a-fA-F]{7}$/)) {
+                                error("Invalid Docker image tag: ${env.IMAGE_TAG}")
+                            }
 
-                    echo "=== Terraform Image Tag Prepared ==="
-                    echo "IMAGE_TAG: ${env.IMAGE_TAG}"
-                    echo "TF_VAR_image_tag: ${env.TF_VAR_image_tag}"
+                            env.TF_VAR_image_tag = env.IMAGE_TAG
+
+                            echo "=== Terraform Image Tag Prepared ==="
+                            echo "IMAGE_TAG: ${env.IMAGE_TAG}"
+                            echo "TF_VAR_image_tag: ${env.TF_VAR_image_tag}"
+                        }
+                    }
                 }
             }
         }
 
         stage('Trigger Terraform Pipeline') {
+            // No agent: waiting for the downstream job does not hold an executor.
+            options {
+                timeout(time: 15, unit: 'MINUTES')
+            }
+
             steps {
                 echo "=== Triggering Terraform Pipeline ==="
                 echo "Deploy image tag: ${env.IMAGE_TAG}"
@@ -335,6 +366,5 @@ else:
                     propagate: true
             }
         }
-
     }
 }
