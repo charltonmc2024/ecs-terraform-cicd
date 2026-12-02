@@ -7,6 +7,10 @@
 //   - String credential 'erudition-aws-account-id' holding the expected AWS account ID.
 //   - AWS CLI profile 'jenkins-rolesanywhere' in /var/lib/jenkins/.aws/config.
 //   - The Jenkins user can run docker.
+//
+// Lint note: four sh blocks are marked to skip only the GStringExpressionWithinString check.
+// They are single-quoted shell scripts, so ${VAR:-default} and ${#VAR} are shell parameter
+// expansion, not Groovy interpolation. Keep them single-quoted so Groovy never expands them.
 pipeline {
     // No top-level agent: the executor is held only by the CI stage.
     agent none
@@ -36,6 +40,7 @@ pipeline {
             stages {
                 stage('Verify Checkout and Tools') {
                     steps {
+                        // groovylint-disable-next-line GStringExpressionWithinString
                         sh '''
                             set -eu
                             echo "=== Verifying repository ==="
@@ -102,6 +107,7 @@ pipeline {
                 }
                 stage('Python Dependencies and Unit Tests') {
                     steps {
+                        // groovylint-disable-next-line GStringExpressionWithinString
                         sh '''
                             set -eu
                             # The test image is the exact digest-pinned base image the Dockerfile uses.
@@ -214,6 +220,7 @@ pipeline {
                 }
                 stage('Container Smoke Test') {
                     steps {
+                        // groovylint-disable-next-line GStringExpressionWithinString
                         sh '''
                             set -eu
                             set +x
@@ -367,6 +374,7 @@ PY
                                 'AWS_REGION=us-east-1',
                                 'AWS_CONFIG_FILE=/var/lib/jenkins/.aws/config'
                             ]) {
+                                // groovylint-disable-next-line GStringExpressionWithinString
                                 sh '''
                                     set -eu
                                     set +x
@@ -528,7 +536,8 @@ PY
                 always {
                     // Removes only resources labelled with this build, plus this build's work files.
                     sh '''
-                        set +e
+                        # Tracing is off: the local ECR image reference contains the AWS account ID.
+                        set +e +x
                         docker ps -aq --filter "label=ci.build=$BUILD_TAG" | while read -r id; do
                             docker rm -f "$id" >/dev/null 2>&1
                         done

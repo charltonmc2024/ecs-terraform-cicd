@@ -6,7 +6,7 @@ Three pipelines exist:
 
 - `Jenkinsfile` builds, tests and pushes the Next.js image to ECR, then starts the `erudition-terraform` job.
 - `Jenkinsfile.terraform` runs `terraform init`, `validate` and `plan` for `ecs-terraform/envs/dev`. Neither of those two pipelines runs `terraform apply`.
-- `Jenkinsfile.api` tests, builds and publishes the FastAPI image (`ecs-mongodb-api`) to the DEV API ECR repository. It is implemented but has not run in Jenkins yet, because no `erudition-api-ci` job exists. It does not trigger Terraform and does not deploy.
+- `Jenkinsfile.api` tests, builds and publishes the FastAPI image (`ecs-mongodb-api`) to the DEV API ECR repository. The job `erudition-api-ci` has run twice successfully (see Runtime-verified). It does not trigger Terraform and does not deploy.
 
 ## Implemented in code
 
@@ -28,7 +28,7 @@ Three pipelines exist:
 | Roles Anywhere trust policy for `JenkinsECRPushDevRole` is parameterized (trust anchor, issuer and subject) and matches the live role | An administrator-run `terraform plan` returned exit code 0 (no changes) |
 | No IAM role-lifecycle permissions on `JenkinsTerraformDevRole` (`iam:CreateRole`, `iam:DeleteRole`, `iam:UpdateAssumeRolePolicy`, `iam:AttachRolePolicy`, `iam:DetachRolePolicy`). The only IAM action is `iam:GetRole`. | Verified read-only against AWS on 2026-11-30 |
 
-### FastAPI pipeline (`Jenkinsfile.api`), implemented, pending Jenkins runtime testing
+### FastAPI pipeline (`Jenkinsfile.api`), implemented and run in Jenkins (builds #1 and #2)
 
 | Control | Where |
 |---|---|
@@ -62,6 +62,23 @@ Evidence comes from Jenkins builds on 2026-11-30 and 2026-12-02: `erudition-app-
 | Temporary Docker credential directory is removed | Not observed directly. No temporary directories from the build remain under `/tmp`. The credential directory's own location is not logged. |
 | IAM state of `JenkinsTerraformDevRole` and `JenkinsECRPushDevRole` | Verified read-only against AWS on 2026-11-30 (see the rows above). |
 
+### FastAPI pipeline `erudition-api-ci` (2026-12-02)
+
+Evidence comes from the Jenkins build logs of `erudition-api-ci` #1 and #2, which both built commit `e6be695`, and from an independent administrator check of ECR and the Jenkins host.
+
+| Control | Evidence |
+|---|---|
+| New immutable image published | #1 (120 s, SUCCESS): the tag `sha-e6be695` was absent (`MISSING`), the image was pushed, and the digest reported by ECR equalled the manifest digest from the push output. Digest `sha256:e56c6c85c74fa699b60d94c6f110fdb20fa99549ef2ec03b923a9ae248966f05`. Publish mode `PUSHED_NEW`. |
+| Immutable image reuse | #2 (81 s, SUCCESS), same commit: the tag was found (`EXISTS`), no login and no push happened, and the same digest was reported. Publish mode `REUSED_EXISTING`, with the log note that the published image is not verified to match this build. |
+| Independent ECR verification (administrator) | Exactly one image in `eruditiontx-app-ecs-dev-api`, tag `sha-e6be695`, digest unchanged after build #2, image size 59,423,487 bytes. |
+| Unit tests in the pinned container | Both builds: Python 3.14.10 from `python:3.14-slim@sha256:f57c4c23…0a604`, the image extracted from the Dockerfile, 76 tests, 0 failures, 0 errors, and "Recording test results" (JUnit published). |
+| Container smoke test | Both builds: healthy on attempt 3, UID 10001, and HTTP 200 (`/health`), 401 (`/v1/ready` without key), 503 (`/v1/ready` with the synthetic key), 404 (`/ready`). |
+| Roles Anywhere authentication in the pipeline | Both builds authenticated as `JenkinsECRPushDevRole` and passed the expected-account check against the `erudition-aws-account-id` credential. |
+| Revision and checkout | Both builds verified `HEAD` equal to the Jenkins revision on `origin/main`. Each log shows two checkouts: Jenkins loading the Jenkinsfile into the `@script` directory, and one workspace checkout. |
+| Timeouts applied | Both logs show the 30 minute and 20 minute timeouts being set. Expiry itself was not exercised. |
+| No Terraform trigger, no deployment | Neither build started another job. |
+| Cleanup | Administrator verification found no leftover build containers or images, and the temporary Docker credentials and workspace directory were removed. |
+
 ### FastAPI container hardening, IAM and Roles Anywhere (2026-12-02)
 
 | Control | Evidence |
@@ -73,7 +90,17 @@ Evidence comes from Jenkins builds on 2026-11-30 and 2026-12-02: `erudition-app-
 
 ## Implemented in code, not yet runtime-verified
 
-Every control in the FastAPI pipeline table above is in this group until `erudition-api-ci` has run successfully. Nothing has been pushed to the API repository yet, and the Python 3.14 container checks above ran locally. The static checks of `Jenkinsfile.api` were Groovy syntax, shell syntax, and a local run of its test, build and smoke blocks. The authentication and ECR publishing blocks were not run.
+The FastAPI pipeline controls above ran in builds #1 and #2 only on their success paths. These remain unexercised in Jenkins:
+
+| Control | Notes |
+|---|---|
+| Failure paths of the FastAPI pipeline: failing tests, a failing smoke check, an ECR lookup error other than `ImageNotFoundException`, a failed login, a failed push and retry, a digest mismatch, a wrong account or a wrong role | Checked only locally with stubbed `aws` and `docker` commands and an image without a HEALTHCHECK. Not run in Jenkins. |
+| Queueing of a second `erudition-api-ci` build, abort handling (the `TERM` trap that removes temporary files), and timeout expiry | Not tested in Jenkins. The abort trap was checked locally by terminating a stubbed run. |
+| Masking of the account ID inside `withCredentials` | The pipeline avoids printing the account ID. Masked output was not observed, because no step printed it. |
+| Cleanup that does not log the account ID | Build #1's log showed `docker rmi <account>.dkr.ecr…` in the post-build trace, because shell tracing was on. The cleanup block now runs with tracing off. A local run with an account-style image reference logged no 12-digit number, but this has not run in Jenkins yet. |
+| Lint suppression | Four `groovylint-disable-next-line GStringExpressionWithinString` comments cover the four `sh` blocks that use `${VAR:-default}` or `${#VAR}` shell expansion. The editor linter reports no diagnostics for `Jenkinsfile.api` after the change (it reported four before). It was not re-run in a Jenkins job. |
+
+Earlier items, unchanged:
 
 | Control | Notes |
 |---|---|
@@ -100,6 +127,8 @@ Every control in the FastAPI pipeline table above is in this group until `erudit
 | `terraform fmt -check` and a plan review step in the Terraform job | not specified yet |
 
 ## Things to know when operating the pipelines
+- **Existing-tag reuse is not an identity check.** Build #2 reused the image published by build #1. The pipeline checks that the tag exists and reports its digest, but it does not prove the image built in that run equals the published one. A rebuild of the same commit is not bit-for-bit reproducible, so a content comparison remains planned.
+- The reuse test and the ECR checks above depend on commit `e6be695` staying the checked-out commit. A later commit changes the tag, and the next build publishes a new image under that tag.
 - `Jenkinsfile.api` needs a Jenkins string credential `erudition-aws-account-id` holding the expected AWS account ID, and a pipeline job that uses it. Keep exactly one job on this file.
 - When the `sha-<7 hex>` tag already exists in the API repository, `Jenkinsfile.api` reuses the published image and pushes nothing. It does not prove the new build is identical to it, and a rebuild of the same commit is not bit-for-bit reproducible. A content comparison is still planned.
 - `JenkinsECRPushDevPolicy` is shared by `JenkinsECRPushDevRole`, the Roles Anywhere profile `JenkinsECRPushDevProfile` and the group `jenkins-ecr-pushers`. A change to it reaches all three.
