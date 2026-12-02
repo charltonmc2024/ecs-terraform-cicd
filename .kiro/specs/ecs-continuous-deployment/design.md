@@ -78,7 +78,7 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    A[Checkout GitHub] --> B[Verify Checkout] --> C[Build Next.js] --> D[Prepare Image Tag] --> E[Build Docker Image] --> F[Docker Smoke Test] --> G[AWS Authentication] --> H[Push Docker Image to ECR<br/>+ export IMAGE_DIGEST] --> I[Prepare Terraform Image Tag]
+    A[Checkout SCM] --> B[Verify Checkout] --> C[Build Next.js] --> D[Prepare Image Tag] --> E[Build Docker Image] --> F[Docker Smoke Test] --> G[AWS Authentication] --> H[Push Docker Image to ECR<br/>+ export IMAGE_DIGEST] --> I[Prepare Terraform Image Tag]
     I --> R0{main branch and<br/>CI succeeded?}
     R0 -- no --> END1[Skip release stages]
     R0 -- yes --> R1[Release Preconditions]
@@ -159,7 +159,7 @@ There are exactly two approved changes to existing CI stages: (a) exporting the 
 
 *Gating.* The change is made only after Part A of the Manifest_Verification passes (Requirement 1.8). Part B (ECS) needs a running service, so the recommended sequence is in the Implementation Order: make the CI changes first, build a new commit through CI only, provision with that post-fix image, then run Part B before the Verify logic is finalized. If Part B fails, the design is revised before the Verify stage is implemented (Requirement 22.13). Amendment A1 note: the flag was added to the Jenkinsfile (commit `98cacc0`, 2026-11-26) and tested before the Part A record existed. The gate is therefore recorded as unverified, not as passed. The record of Part A is still required before Task 1.
 
-**Pipeline options (RESOLVED).** `disableConcurrentBuilds()` serializes runs of the pipeline job, which also serializes the release (Requirement 10.10). The Lockable Resources plugin is not assumed. Trade-off: it serializes CI as well, which is acceptable for a single-service dev project. It does not serialize against the Administrator's manual rollback, a Terraform apply, or autoscaling; the Pre-Deployment Concurrency Check covers those.
+**Pipeline options (RESOLVED).** `disableConcurrentBuilds()` serializes runs of the pipeline job, which also serializes the release (Requirement 10.10). The Lockable Resources plugin is not assumed. Trade-off: it serializes CI as well, which is acceptable for a single-service dev project. It does not serialize against the Administrator's manual rollback, a Terraform apply, or autoscaling; the Pre-Deployment Concurrency Check covers those. Amendment A2 note: the Jenkinsfiles also declare `disableConcurrentBuilds()` and timeouts, and the upstream pipeline uses `agent none` with a `CI` stage so the executor is released while the downstream job is awaited. That release was observed in `erudition-app-ci` #21. Concurrent-build queueing and abort propagation have not been tested.
 
 **Branch gate.** Release stages use `when { expression { env.BRANCH_NAME == 'main' || env.GIT_BRANCH in ['main','origin/main'] } }` so the gate works for multibranch and single-branch jobs (Requirement 10.9). Open question: the job type is not verified here.
 
