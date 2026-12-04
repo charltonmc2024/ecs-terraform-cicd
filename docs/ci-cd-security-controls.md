@@ -8,6 +8,8 @@ Three pipelines exist:
 - `Jenkinsfile.terraform` runs `terraform init`, `validate` and `plan` for `ecs-terraform/envs/dev`. Neither of those two pipelines runs `terraform apply`.
 - `Jenkinsfile.api` tests, builds and publishes the FastAPI image (`ecs-mongodb-api`) to the DEV API ECR repository. The job `erudition-api-ci` has run twice successfully (see Runtime-verified). It does not trigger Terraform and does not deploy.
 
+**Release ownership (decided 2026-12-04):** Terraform owns the ECS task definitions and the application image versions. A deployment needs a manually approved `terraform apply`, which no pipeline runs today. The ECS-native Release_Track of `.kiro/specs/ecs-continuous-deployment` is withdrawn (Amendment A3). Independent frontend, backend and infrastructure release versions are specified in `.kiro/specs/independent-release-coordination` and are planned, not implemented (see "Release coordination" below).
+
 ## Implemented in code
 
 | Control | Where |
@@ -64,13 +66,17 @@ Evidence comes from Jenkins builds on 2026-11-30 and 2026-12-02: `erudition-app-
 
 ### FastAPI pipeline `erudition-api-ci` (2026-12-02)
 
-Evidence comes from the Jenkins build logs of `erudition-api-ci` #1 and #2, which both built commit `e6be695`, and from an independent administrator check of ECR and the Jenkins host.
+Evidence comes from the Jenkins build logs of `erudition-api-ci` #1, #2 and #3, and from independent administrator checks of ECR and the Jenkins host. Builds #1 and #2 built commit `e6be695`. Build #3 built commit `241b89c`. Build #4 is recorded separately below.
 
 | Control | Evidence |
 |---|---|
 | New immutable image published | #1 (120 s, SUCCESS): the tag `sha-e6be695` was absent (`MISSING`), the image was pushed, and the digest reported by ECR equalled the manifest digest from the push output. Digest `sha256:e56c6c85c74fa699b60d94c6f110fdb20fa99549ef2ec03b923a9ae248966f05`. Publish mode `PUSHED_NEW`. |
 | Immutable image reuse | #2 (81 s, SUCCESS), same commit: the tag was found (`EXISTS`), no login and no push happened, and the same digest was reported. Publish mode `REUSED_EXISTING`, with the log note that the published image is not verified to match this build. |
-| Independent ECR verification (administrator) | Exactly one image in `eruditiontx-app-ecs-dev-api`, tag `sha-e6be695`, digest unchanged after build #2, image size 59,423,487 bytes. |
+| Independent ECR verification after builds #1 and #2 (administrator) | Exactly one image in `eruditiontx-app-ecs-dev-api`, tag `sha-e6be695`, digest unchanged after build #2, image size 59,423,487 bytes. |
+| Second image published (build #3, 61 s, SUCCESS) | Commit `241b89c`: the tag `sha-241b89c` was absent, the image was pushed (`PUSHED_NEW`), and the digest ECR reported equalled the push digest: `sha256:170d7d99903f29e29ee124b95c4cb32796cfbc9b03f1319bd1460a691fb5d730`. 76 tests passed on Python 3.14.10, the smoke checks returned 200, 401, 503 and 404 at UID 10001, and the pipeline authenticated as `JenkinsECRPushDevRole`. |
+| Cleanup no longer logs the account ID (build #3) | The log contains no 12-digit number, and the cleanup block shows `set +e +x`. Build #1's log had shown the account ID in a `docker rmi` trace line. |
+| GroovyLint diagnostics | The four `GStringExpressionWithinString` warnings are resolved by four line-scoped suppression comments (administrator-reported, after the editor linter showed no diagnostics). |
+| Final independent verification (administrator) | Exactly two images in `eruditiontx-app-ecs-dev-api`, `sha-e6be695` and `sha-241b89c`, both digests independently verified. No ECS deployment and no Terraform apply occurred. |
 | Unit tests in the pinned container | Both builds: Python 3.14.10 from `python:3.14-slim@sha256:f57c4c23…0a604`, the image extracted from the Dockerfile, 76 tests, 0 failures, 0 errors, and "Recording test results" (JUnit published). |
 | Container smoke test | Both builds: healthy on attempt 3, UID 10001, and HTTP 200 (`/health`), 401 (`/v1/ready` without key), 503 (`/v1/ready` with the synthetic key), 404 (`/ready`). |
 | Roles Anywhere authentication in the pipeline | Both builds authenticated as `JenkinsECRPushDevRole` and passed the expected-account check against the `erudition-aws-account-id` credential. |
@@ -78,6 +84,8 @@ Evidence comes from the Jenkins build logs of `erudition-api-ci` #1 and #2, whic
 | Timeouts applied | Both logs show the 30 minute and 20 minute timeouts being set. Expiry itself was not exercised. |
 | No Terraform trigger, no deployment | Neither build started another job. |
 | Cleanup | Administrator verification found no leftover build containers or images, and the temporary Docker credentials and workspace directory were removed. |
+
+**Build #4, an accidental manual rerun.** The administrator confirmed that `erudition-api-ci` #4 was an unintentional manual rerun of commit `241b89c`. It finished SUCCESS with `ECR tag status: EXISTS` and `REUSED_EXISTING`, and reported the same digest as build #3. It is not a planned test and is not counted as regression evidence. Its full console log has not been independently reviewed. Only the revision, tag, publish mode, digest and result lines were read.
 
 ### FastAPI container hardening, IAM and Roles Anywhere (2026-12-02)
 
@@ -90,15 +98,13 @@ Evidence comes from the Jenkins build logs of `erudition-api-ci` #1 and #2, whic
 
 ## Implemented in code, not yet runtime-verified
 
-The FastAPI pipeline controls above ran in builds #1 and #2 only on their success paths. These remain unexercised in Jenkins:
+The FastAPI pipeline controls above ran in builds #1 to #3 (plus the accidental rerun #4) only on their success paths. These remain unexercised in Jenkins:
 
 | Control | Notes |
 |---|---|
 | Failure paths of the FastAPI pipeline: failing tests, a failing smoke check, an ECR lookup error other than `ImageNotFoundException`, a failed login, a failed push and retry, a digest mismatch, a wrong account or a wrong role | Checked only locally with stubbed `aws` and `docker` commands and an image without a HEALTHCHECK. Not run in Jenkins. |
 | Queueing of a second `erudition-api-ci` build, abort handling (the `TERM` trap that removes temporary files), and timeout expiry | Not tested in Jenkins. The abort trap was checked locally by terminating a stubbed run. |
 | Masking of the account ID inside `withCredentials` | The pipeline avoids printing the account ID. Masked output was not observed, because no step printed it. |
-| Cleanup that does not log the account ID | Build #1's log showed `docker rmi <account>.dkr.ecr…` in the post-build trace, because shell tracing was on. The cleanup block now runs with tracing off. A local run with an account-style image reference logged no 12-digit number, but this has not run in Jenkins yet. |
-| Lint suppression | Four `groovylint-disable-next-line GStringExpressionWithinString` comments cover the four `sh` blocks that use `${VAR:-default}` or `${#VAR}` shell expansion. The editor linter reports no diagnostics for `Jenkinsfile.api` after the change (it reported four before). It was not re-run in a Jenkins job. |
 
 Earlier items, unchanged:
 
@@ -117,18 +123,21 @@ Earlier items, unchanged:
 |---|---|
 | Dependency vulnerability gate (`pip-audit`) and image scan gate (Trivy) for the FastAPI image | Deferred to the shared CI security phase |
 | ECR scan-result gate for the API repository. It needs `ecr:DescribeImageScanFindings` on the API repository, which is currently denied. | Future IAM change to `JenkinsECRScanReadDevPolicy` |
-| Independent release coordination of `APP_IMAGE_TAG`, `API_IMAGE_TAG` and `INFRA_GIT_SHA`, an ECR tag preflight in the Terraform job, and an API-to-Terraform trigger | Future design. `Jenkinsfile.api` deliberately does not trigger Terraform. |
+| Independent release coordination: `APP_IMAGE_TAG`, `API_IMAGE_TAG` and `INFRA_GIT_SHA`, the `erudition-release` job, ECR digest preflight, a sanitized release manifest, and removal of the frontend Terraform trigger. Terraform stays plan-only. | `.kiro/specs/independent-release-coordination` (Phase 6A documents it, 6B to 6F are not started) |
 | Cleanup of the legacy IAM user `jenkins-ecr-ci`, its MFA device and the group `jenkins-ecr-pushers`. The user has no usable credentials, and the group still carries the ECR push policy. | Deferred IAM cleanup |
 | `npm audit` gate | `.kiro/specs/ci-security-gates` |
 | ECR scan-result gate. The scan runs on push, but no stage reads the findings. | `.kiro/specs/ci-security-gates` |
 | Content or digest comparison when an image tag already exists | `.kiro/specs/ci-security-gates` |
 | OCI manifest and ECR scan verification (runbook prepared, not executed) | `release/docs/oci-verification.md` |
-| ECS release, approval gate and deployment verification | `.kiro/specs/ecs-continuous-deployment` |
+| Manually approved `terraform apply`, and post-apply deployment verification. The ECS-native release track is withdrawn (Amendment A3). | A new specification, not yet written |
 | `terraform fmt -check` and a plan review step in the Terraform job | not specified yet |
 
 ## Things to know when operating the pipelines
 - **Existing-tag reuse is not an identity check.** Build #2 reused the image published by build #1. The pipeline checks that the tag exists and reports its digest, but it does not prove the image built in that run equals the published one. A rebuild of the same commit is not bit-for-bit reproducible, so a content comparison remains planned.
-- The reuse test and the ECR checks above depend on commit `e6be695` staying the checked-out commit. A later commit changes the tag, and the next build publishes a new image under that tag.
+- Each new commit on `main` changes the immutable tag a build produces (`sha-` plus the first seven characters of the commit). Both API images, `sha-e6be695` and `sha-241b89c`, are kept as published, and a rerun on an existing commit reuses its image.
+- **ECR retention.** Each repository keeps its 10 newest `sha-` images and expires untagged images after 7 days. A deployed image that has ten newer images behind it can be expired, which would break a task replacement or a rollback to it. Protecting deployed images and rollback candidates is a prerequisite for approving any ECS deployment. It is not yet implemented.
+- The Jenkins Terraform job runs the script from `main` while it checks out the commit named by its parameter, so the two can differ. The planned manifest records both revisions.
+- **Jenkins authorization (observed read-only 2026-12-04).** Security is on with Jenkins' own user database and sign-up disabled, and the strategy is "logged-in users can do anything" with no project permissions. Any logged-in user can therefore start, configure and replay any job, including the Terraform job.
 - `Jenkinsfile.api` needs a Jenkins string credential `erudition-aws-account-id` holding the expected AWS account ID, and a pipeline job that uses it. Keep exactly one job on this file.
 - When the `sha-<7 hex>` tag already exists in the API repository, `Jenkinsfile.api` reuses the published image and pushes nothing. It does not prove the new build is identical to it, and a rebuild of the same commit is not bit-for-bit reproducible. A content comparison is still planned.
 - `JenkinsECRPushDevPolicy` is shared by `JenkinsECRPushDevRole`, the Roles Anywhere profile `JenkinsECRPushDevProfile` and the group `jenkins-ecr-pushers`. A change to it reaches all three.
@@ -140,6 +149,28 @@ Earlier items, unchanged:
 - `disableConcurrentBuilds()` serializes runs of one job only. A second Jenkins job that uses the same `Jenkinsfile` is not covered, so disable duplicate jobs.
 - ECR tag immutability rejects overwriting an existing tag. It does not remove the race between two builds that check for the same tag and push it at the same time.
 - The AWS CLI profiles `jenkins-rolesanywhere` and `jenkins-terraform` are defined in `/var/lib/jenkins/.aws/config` on the Jenkins host. That file and the certificate material are not in this repository.
+
+## Release coordination (planned, Phase 6A documentation only)
+
+Nothing in this section is implemented. The full requirements, design and tasks are in `.kiro/specs/independent-release-coordination`.
+
+| Topic | Decision |
+|---|---|
+| Parameters | `APP_IMAGE_TAG` and `API_IMAGE_TAG` (exactly `sha-` plus seven lowercase hex characters), and `INFRA_GIT_SHA` (40 lowercase hex characters). All are required, and `latest` is rejected. |
+| Validation | Format first, then Git ancestry of `origin/main`, exactly one commit per tag prefix (an ambiguous prefix fails), and a release-contract marker so that older infrastructure revisions are rejected. |
+| ECR checks | Both repositories must be `IMMUTABLE`. Each tag is resolved to a single-manifest digest in its own repository before planning, again before the plan, and again after it. Any difference fails. Needs `ecr:DescribeImages` on the two repositories for the Terraform role (design approved, change not made). The ECR push profile is not used. |
+| Source revision | Reported as a tag-derived revision. Verified provenance is not part of this phase. |
+| Plan | Plan-only, no apply, and the saved plan is never applied. A transient binary plan file is allowed in a mode-0700 directory with a mode-0600 file under `umask 077`. It is never archived or printed, only a sanitized summary is kept, any parse or validation error fails the build, and a trap plus a `post` fallback remove it. A forced kill, an agent crash, a host failure or a filesystem snapshot can leave a copy until the next run removes it. Any planned destroy or replacement fails the release. Raw plan JSON is never archived. |
+| Manifest | A sanitized, allow-listed JSON record with tags, digests, source revisions, the infrastructure revision, plan counts and the verdict, archived and fingerprinted in Jenkins. It never holds account IDs, ARNs, URLs, credentials or attribute values. |
+| Scenarios | Frontend-only, backend-only, combined, infrastructure-only and rollback releases all use all three parameters. A rollback is a new release of earlier values and is limited by ECR retention and the destruction guard. |
+| Jobs | A new `erudition-release` job calls `erudition-terraform` after releasing its executor. The frontend job stops starting Terraform in the same change that changes the Terraform job's parameters. `Jenkinsfile.api` does not change. |
+| Integrity and trust | The request SHA-256 is an integrity check, not authentication. The Terraform job validates every input itself, re-resolves digests from ECR, and requires an upstream cause from `erudition-release`. Jenkins currently allows every logged-in user to start, change and replay any job, so these checks do not restrict who can run a release plan. A project-based permission matrix is recommended and needs separate approval. |
+| Preparation | The Terraform variable change, `Jenkinsfile.release` and the Terraform job and frontend changes are prepared on a local branch and reach `main` in one push. Only the IAM permission and the removal of `api_image_tag` from the tfvars credential may come first, because the current contract accepts both. |
+| Ambiguous tag prefix | A release fails if a seven-character prefix matches more than one object. Rebuilding the same commit does not help. Under the current tagging contract the recovery is a new commit with a unique prefix and a new build. |
+| Deployment prerequisite | Before any ECS deployment is approved, deployed images and rollback candidates must be protected from ECR lifecycle expiration. That needs its own Terraform change and approval. |
+| Phases | 6B Terraform variable hardening, 6C IAM, 6D release job, 6E cutover, 6F runtime verification, 6G Jenkins authorization hardening (recommended). Each needs separate approval. |
+
+Acceptance criteria and test cases are listed in the specification. Until they are met and evidenced, none of these controls belongs in the runtime-verified tables.
 
 ## Configuration examples
 

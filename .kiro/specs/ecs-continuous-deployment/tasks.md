@@ -1,5 +1,8 @@
 # Implementation Plan: ECS Continuous Deployment (Phase 1, dev)
 
+> **Amendment A3 (Terraform ownership, 2026-12-04).** The administrator decided (D-A of `.kiro/specs/independent-release-coordination`) that Terraform owns the ECS task definitions and the application image versions, and that any deployment requires a manually approved `terraform apply`. As a result Track B (the ECS-native Release_Track), Requirement 7 and its `lifecycle.ignore_changes`, the Release_Role, the guard script `release/release_guard.py` and the tasks that implement them are **withdrawn and must not be implemented**. The Terraform code has no `ignore_changes`, and none is to be added. Track A (the Infrastructure_Track) is the governing model, as in `.kiro/specs/05-cicd`. The approval gate, deployment health verification and rollback ideas stay as input for a later specification of the manual apply and its post-apply verification. Controls that belong to CI (`.kiro/specs/ci-security-gates`) are unaffected. The rest of this document is kept for history and is not an implementation plan where it conflicts with this amendment.
+
+
 > Status: planned work. See the "Implementation status" table in `requirements.md` for what is implemented.
 
 ## Overview
