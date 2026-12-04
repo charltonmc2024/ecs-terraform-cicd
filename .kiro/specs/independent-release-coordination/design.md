@@ -1,6 +1,6 @@
 # Design Document: Independent Release Coordination (DEV)
 
-> Status: approved design, implementation not started. See `requirements.md` for the decisions D-A to D-F and the numbered requirements (R1 to R17).
+> Status: approved design, implementation not started. See `requirements.md` for the decisions D-A to D-F and the numbered requirements (R1 to R18).
 
 ## Overview
 
@@ -45,9 +45,9 @@ Terraform owns the task definitions and image versions (D-A). The coordination l
 | `ecs-terraform/envs/dev/terraform.tfvars.example` | 6B | Remove `api_image_tag`. `image_tag` is already absent from it. |
 | `iam-policies/jenkins/dev/terraform-plan-read-policy.json` | 6C | Add one statement: `ecr:DescribeImages` on the two repository ARNs. Separate approval and administrator apply. |
 | `docs/ci-cd-security-controls.md` | 6A, 6F | Evidence and status. |
-| Jenkins UI | before and at the cutover | Remove `api_image_tag` from the `ecs-dev-terraform-tfvars` credential content before the cutover (compatible with the current contract). Create `erudition-release` at the cutover. The Terraform job parameters are redefined by the new Jenkinsfile. |
+| Jenkins UI | before and at the cutover | Before the cutover, create the new Secret File credential `ecs-dev-release-terraform-tfvars` (proposed name, administrator approval needed; additive and unused by the old contract). The existing `ecs-dev-terraform-tfvars` credential is not changed. Create `erudition-release` at the cutover. The Terraform job parameters are redefined by the new Jenkinsfile. |
 
-Variable names stay (D-D). Mapping: `APP_IMAGE_TAG` to `TF_VAR_image_tag`, `API_IMAGE_TAG` to `TF_VAR_api_image_tag`. Both are also passed as `-var` after `-var-file`.
+Variable names stay (D-D). Mapping: `APP_IMAGE_TAG` to `TF_VAR_image_tag`, `API_IMAGE_TAG` to `TF_VAR_api_image_tag`. Both tags come only from the release parameters and are passed as `-var` overrides after `-var-file`. The new tfvars credential must not contain either key. The job checks the key names (never the values) and fails if `image_tag` or `api_image_tag` appears (R12.5).
 
 ## Jenkins parameters
 
@@ -85,15 +85,23 @@ Digest set `#1` (coordinator), `#2` (Terraform job before plan, compared with th
 
 **Step 4: plan (transient binary plan file, approved with safeguards).**
 
-- `umask 077` is set first. The job creates its work directory with `mktemp -d` under a name of the pattern `release-plan.<random>` and sets mode `0700`. The plan file is created inside it with mode `0600`. The job verifies both modes with `stat` and fails if either differs.
+- `umask 077` is set first. The job creates one work directory for this build with `mktemp -d "$WORKSPACE_TMP/release-plan.${JOB_BASE_NAME}-${BUILD_NUMBER}.XXXXXXXX"` and sets mode `0700`. `WORKSPACE_TMP` is the job's own temporary directory. The plan file is created inside it with mode `0600`. The job verifies both modes with `stat` and fails if either differs. The exact path is recorded in a variable and in a mode-0600 record file in the workspace, so the `post` fallback can find it.
 - `terraform plan -input=false -lock-timeout=120s -out=<dir>/plan.bin`, with `-var-file` first, then `-var image_tag=…` and `-var api_image_tag=…`.
 - `terraform show -no-color <dir>/plan.bin` prints the reviewer's plan to the console, as today. Terraform masks sensitive values itself. A failed `show` fails the build.
 - `terraform show -json <dir>/plan.bin` is piped into a small stdlib-only filter (host `python3`, as the frontend pipeline already uses). The filter outputs only counts and `address action` pairs. The raw JSON is not written to a file, not archived and not printed.
 - **Fail closed:** a non-zero exit from `plan`, `show` or the filter, empty output, output that is not valid JSON, a missing `resource_changes` list, a counts total that does not match the plan, or a mode check failure ends the build with `FAILED_PLAN`. Silence is never read as "no changes". Each pipeline step is checked on its own, because dash has no `pipefail`: the JSON is read into a variable or a pipe whose producer status is checked.
 - **Destruction guard (R9):** any change whose actions include `delete` fails the build. Replacements appear as `delete` plus `create`, so they fail too. Today's expected plan (creates plus an in-place `force_delete` update on two ECR repositories) passes.
 - **Never applied:** the plan file is never passed to `terraform apply`, never copied, archived or handed to another job. A static test fails any Jenkinsfile that contains `terraform apply` or `terraform destroy`.
-- **Cleanup:** a `trap` on `EXIT`, plus `TERM`, `INT` and `HUP` converted to an exit, removes the directory. A `post { always }` fallback removes every `release-plan.*` directory under the job's temporary area (including leftovers of earlier runs) with tracing off.
-- **Cleanup limits (R8.5):** the cleanup cannot run after `SIGKILL`, an agent or Jenkins crash, a power or host failure, or a full disk. A leftover stays until the next run's fallback removes it. A filesystem snapshot or host backup taken while the file exists keeps a copy. The binary plan can contain variable values, so the Jenkins host and its temporary area are treated as sensitive, and the file lives only for the duration of the plan stage.
+- **Cleanup (build-specific):** a `trap` on `EXIT`, plus `TERM`, `INT` and `HUP` converted to an exit, removes this build's directory. A `post { always }` fallback does the same from the recorded path, with tracing off. Both call one validation function before any deletion (R8.6):
+  1. the path is non-empty, absolute, and exactly the recorded value;
+  2. it is a directory and not a symbolic link;
+  3. `realpath` of its parent equals `realpath` of `WORKSPACE_TMP`;
+  4. its base name matches `^release-plan\.<JOB_BASE_NAME>-<BUILD_NUMBER>\.[A-Za-z0-9]{8}$` for this job and this build number (a tampered record cannot point elsewhere);
+  5. its owner is the current user and its mode is `0700`.
+  Only then does one `rm -rf -- "$path"` run on that single path. Any failed check prints the check name, deletes nothing and fails the build. No wildcard or loop over `release-plan.*` exists anywhere, so an active build's files cannot be removed.
+- **Stale directories (R8.7):** at the start of a run the job lists `release-plan.*` entries that do not belong to this build (read-only) and prints the name, age and the owning job and build parsed from the name. It records only their count in the manifest. It never deletes them. A job run therefore cannot disturb a build that is still active, and `disableConcurrentBuilds()` is not relied on for this.
+- **Administrator cleanup procedure for a stale directory:** (1) read the owning job and build from the name; (2) confirm in Jenkins that this build is finished and not running or queued, and that no process uses the directory; (3) check that the path is a directory owned by the Jenkins user inside the job's temporary directory; (4) remove that exact path with `rm -rf -- <path>`, never a wildcard; (5) record the removal in the change record.
+- **Cleanup limits (R8.5):** the cleanup cannot run after `SIGKILL`, an agent or Jenkins crash, a power or host failure, or a full disk. A leftover stays until the administrator removes it under the procedure above. A filesystem snapshot or host backup taken while the file exists keeps a copy. The binary plan can contain variable values, so the Jenkins host and its temporary area are treated as sensitive, and the file lives only for the duration of the plan stage.
 
 **Step 5: manifest.** Written after the plan and the third digest check, archived and fingerprinted. On failure a manifest with a failure verdict and the checks reached so far is still archived (R8.4).
 
@@ -175,19 +183,53 @@ Jenkins reads both the pipeline scripts and the Terraform code from `main`. A co
 3. 6E: `Jenkinsfile.terraform` and the trigger removal in `Jenkinsfile`.
 4. Local validation per commit: `terraform fmt -check`, `validate` and a local plan with valid tags, the stubbed pipeline tests of the test plan, the static no-apply scan, `git diff --check` and Gitleaks. A rebase onto the current `main` is repeated just before the cutover.
 
-**Changes that may precede the cutover because the current contract accepts them:**
+**Changes that may precede the cutover (they add something and remove nothing):**
 
 - 6C, the `ecr:DescribeImages` IAM change, applied by the administrator. It only adds a permission.
-- Removing `api_image_tag` from the `ecs-dev-terraform-tfvars` credential. The current `main` then uses the default `latest`, which is today's effective value, so nothing changes. After the cutover the variable is required and supplied only by the release flow.
+- Creating the new Secret File credential `ecs-dev-release-terraform-tfvars` (proposed name, needs administrator approval). Its content is the existing file's content except that `image_tag` and `api_image_tag` are absent. The administrator creates it from the existing content on the host, and its content is never committed or printed. The old contract does not use it.
+- The existing `ecs-dev-terraform-tfvars` credential stays exactly as it is, including `api_image_tag`. It is not edited, renamed or deleted before the cutover is verified. Its later retirement is a separate administrator decision after the rollback window closes.
+
+**Pre-cutover record (administrator, secure location outside the repository, never committed, logged or archived as an artifact):**
+
+1. The full Git revision of `main` before the cutover.
+2. An export of each affected job configuration with its parameter definitions (`erudition-app-ci`, `erudition-terraform`, `erudition-api-ci` as a precaution), and the enabled or disabled state of each.
+3. The credential IDs bound to those jobs.
+4. The SHA-256 of the content of each credential (at least `ecs-dev-terraform-tfvars` and `ecs-dev-terraform-backend`), computed on the host without displaying the content.
+5. The baseline result of a legacy plan-only run (the plan counts) for the later legacy-contract check.
 
 **Cutover runbook:**
 
-1. Confirm no `erudition-app-ci`, `erudition-api-ci`, `erudition-release` or `erudition-terraform` build is running, and that 6C is applied and the credential edit is done.
-2. Create the `erudition-release` job (it cannot run before the push, because its script is not on `main` yet).
-3. Fast-forward `main` to the prepared branch and push once. The push contains the 6B, 6D and 6E commits together.
-4. Run `erudition-release` with `DRY_RUN=true`, then one plan-only release with known-good tags.
-5. Verify: no Terraform build starts after a frontend build, a direct manual start of `erudition-terraform` is rejected by the cause check, an `IMAGE_TAG`-only call is rejected, and the manifests archive.
-6. **Rollback of the cutover:** one revert push of the cutover commits restores the old contract (including the old variable default and the old trigger). The credential edit and the IAM permission stay valid under the old contract.
+1. Pause the affected jobs (disable them) and verify that no `erudition-app-ci`, `erudition-api-ci`, `erudition-release` or `erudition-terraform` build is running or queued. Confirm 6C is applied and the new credential exists.
+2. Complete the pre-cutover record.
+3. Create the `erudition-release` job, disabled (its script is not on `main` yet).
+4. Fast-forward `main` to the prepared branch and push once. The push contains the 6B, 6D and 6E commits together.
+5. Enable `erudition-release` and `erudition-terraform`. Run `erudition-release` with `DRY_RUN=true`, then one plan-only release with known-good tags.
+6. Verify: no Terraform build starts after a frontend build, a direct manual start of `erudition-terraform` is rejected by the cause check, an `IMAGE_TAG`-only call is rejected, the new credential is bound and the old one is not, and the manifests archive.
+7. Re-enable the remaining jobs only after step 6 passes. The old credential stays until the administrator closes the rollback window.
+
+**Cutover rollback (R16.6 to R16.9).**
+
+1. Pause the affected jobs and verify that no build is running or queued.
+2. Restore Git with a normal `git revert` of the cutover commits, pushed to `main`. Never force-push, rewrite history or reset `main`. Record the new revision.
+3. Restore the job configurations and parameter definitions from the pre-cutover record. This is needed because a declarative `parameters` block stores its definitions in the job configuration, and a revert of the Jenkinsfile alone leaves the new definitions in place until a run re-registers them.
+4. Restore the credential bindings. The original `ecs-dev-terraform-tfvars` and backend credentials were never modified, so only confirm that their content hash equals the recorded value. The new `ecs-dev-release-terraform-tfvars` credential stays in place unused, or is removed later by the administrator.
+5. Return `erudition-release` to its pre-cutover state: it did not exist, so it stays disabled and is kept for evidence, not deleted.
+6. Verify the legacy contract before resuming any job: a plan-only run of `erudition-terraform` with a known-good `IMAGE_TAG` returns the recorded baseline counts, and the frontend `Trigger Terraform Pipeline` stage is back. Then re-enable the jobs.
+7. Nothing from the record (job exports, hashes, credential content) is committed to Git. The change record lives in the administrator's protected store.
+
+## Phase 6G: Jenkins authorization hardening (proposed, separate administrator approval)
+
+Phase 6G is on the roadmap and is not implemented. Its implementation needs the administrator's separate approval, and it is a prerequisite for any deployment capability (R17).
+
+| Item | Content |
+|---|---|
+| Current gap | Strategy "logged-in users can do anything". No global or project permission matrix. Any authenticated user can build, configure, replay and delete any job and use job credentials. Sign-up is disabled, the crumb issuer is on, and the matrix authorization plugin is installed but unused. |
+| Proposal | Project-based matrix authorization (matrix-auth plugin). |
+| Administrator access | At least two named administrator identities hold full control. The matrix is built and verified from a second session before the first session ends. A host-level lockout recovery procedure is documented and rehearsed on paper before the change. |
+| Least privilege | Ordinary authenticated users get overall read only. `Build`, `Configure`, `Replay`, `Delete` and `Cancel` on `erudition-release` and `erudition-terraform` go only to named administrators. The Terraform job is started by its upstream build, which needs no human `Build` permission. The CI jobs that publish images get the same review. Credential `View`, `Create`, `Update`, `Delete` and `ManageDomains` are limited to administrators. |
+| Verification | Non-administrator test identities attempt each denied action (build, configure, replay, delete, view credentials) and each must fail. Administrators and the intended operators must succeed. Results go in the change record. |
+| Recovery | A secure pre-change copy of the global Jenkins configuration, kept outside the repository. Rollback restores it and re-tests administrator access. |
+| Order | Implemented after approval, before any deployment capability, and independent of the cutover so that its failure cannot block a rollback. |
 
 ## Concurrency, state and failure handling
 
@@ -200,7 +242,7 @@ Jenkins reads both the pipeline scripts and the Terraform code from `main`. A co
 ## ECR lifecycle and immutable tag limits
 
 - **Retention:** each repository keeps its 10 newest `sha-` images, and untagged images expire after 7 days. An image that is deployed but older than ten newer pushes can expire. A task replacement or scale-out would then fail to pull it, and a rollback to it is impossible. The preflight sees this only at release time.
-- **Prerequisite for any ECS deployment approval (R17):** protect every deployed image and every rollback candidate from lifecycle expiration before an approved `terraform apply` starts tasks from these images. Without it a deployed image can expire after ten newer pushes, and a task replacement, scale-out or rollback can fail to pull it. The protection (for example a larger retention count or a protected tag prefix such as `release-`) is a Terraform change with its own design and approval. It is not part of Phase 6, and no deployment approval is requested until it exists.
+- **Prerequisites for any deployment capability (R17):** (1) protect every deployed image digest and every rollback candidate from lifecycle expiration, and (2) complete and verify Phase 6G, Jenkins authorization hardening. Both must hold before an approved `terraform apply` starts tasks from these images. Without (1) a deployed image can expire after ten newer pushes, and a task replacement, scale-out or rollback can fail to pull it. The protection (for example a larger retention count or a protected tag prefix such as `release-`) is a Terraform change with its own design and approval. Neither prerequisite is part of Phase 6A to 6F, and no deployment approval is requested until both exist.
 - **Tag reuse:** a tag is a commit prefix, and immutability stops overwrites. A rebuild of the same commit therefore reuses the published image, and that reuse is a presence check, not an identity check. The digest in the manifest is the identity record.
 - **Rollback depth:** only images still in ECR can be released again.
 
@@ -214,7 +256,7 @@ The tag-derived revision answers "which commit does this tag name?". It does not
 |---|---|
 | Missing or expired image | Three digest checks, fail closed. |
 | Ambiguous prefix | Exact one-object disambiguation (R4). |
-| `latest` or stale tfvars tag | Required validated variable, `-var` override, credential cleanup. |
+| `latest` or stale tfvars tag | Required validated variable, explicit `-var` overrides, a new tfvars credential without the tag keys and a key-name check. The original credential is left untouched. |
 | Old and new job contracts disagree | Same-commit cutover, legacy calls rejected. |
 | Concurrent releases | Job serialization and state locking. |
 | Accidental deployment | No apply or destroy anywhere, a static scan test, and a plan-read-only Terraform role. |
@@ -224,9 +266,11 @@ The tag-derived revision answers "which commit does this tag name?". It does not
 | Ownership confusion | The `ecs-continuous-deployment` amendment A3 withdraws the ECS-native track. |
 | Checksum read as authentication | It is integrity only. The Terraform job validates everything itself and checks the upstream cause. |
 | Any logged-in user can start or change jobs | Documented. A project-based matrix is recommended and needs separate approval. |
-| Plan file left behind | Restricted modes, traps, a fallback sweep, and documented limits for forced termination and host failure. |
+| Plan file left behind | Restricted modes, build-specific directory and validated deletion of that one path, stale directories only reported, an administrator procedure, and documented limits for forced termination and host failure. |
 | Incompatible contract reaches `main` early | Local branch preparation and one coordinated push (R16). |
 | Deployed image expires | R17 makes lifecycle protection a prerequisite for deployment approval. |
+| Deployment introduced before access control is tightened | R17 also requires Phase 6G (Jenkins authorization hardening) to be complete and verified first. |
+| Cutover cannot be undone cleanly | R16 rollback restores Git (by revert), job configurations and parameters, keeps the original credential, and verifies the legacy contract before resuming. |
 
 ## Test plan
 
@@ -240,6 +284,8 @@ The tag-derived revision answers "which commit does this tag name?". It does not
 8. Static: no `terraform apply`, `terraform destroy` or `-auto-approve` in any Jenkinsfile.
 9. Cutover: the frontend build no longer starts Terraform, and a legacy `IMAGE_TAG` call is rejected.
 10. Each Release_Scenario, including a rejected destructive rollback.
-11. Plan file safeguards: modes 0700 and 0600 are verified, a deliberately unparsable plan output and an empty output fail closed, no plan file remains after success, failure and a `TERM` during the plan stage, and the fallback sweep removes a planted leftover.
+11. Plan file safeguards: modes 0700 and 0600 are verified, a deliberately unparsable plan output and an empty output fail closed, and no plan file remains after success, failure and a `TERM` during the plan stage. A planted directory of another job or build number is left untouched, reported as stale and never deleted. A tampered recorded path (a symbolic link, a path outside `WORKSPACE_TMP`, a wrong build number, a wrong owner or mode) is refused and fails the build without deleting anything.
 12. Cause check: a manual start of the Terraform job and a start from a different upstream project are rejected before any Git or AWS call, and a forged checksum with invalid inputs is still rejected by the job's own validation.
-13. Cutover: a rehearsal on a scratch clone shows the old pipelines work on the pre-cutover tree, the prepared tree passes its tests, and the revert restores the old behavior.
+13. Cutover: a rehearsal on a scratch clone shows the old pipelines work on the pre-cutover tree, the prepared tree passes its tests, and a `git revert` restores the old behavior.
+14. Credential rule: a tfvars file that contains `image_tag` or `api_image_tag` is rejected by the key-name check, and the log shows no value.
+15. Rollback rehearsal (documented walkthrough with the administrator, no production change): the recorded revision, job configuration exports, credential hash comparison and legacy-contract verification are all listed in the change record, and none is stored in Git.
