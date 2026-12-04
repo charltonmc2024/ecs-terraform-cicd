@@ -61,6 +61,15 @@
       ]
     },
     {
+      "Sid": "ReadDEVRepositoryImages",
+      "Effect": "Allow",
+      "Action": "ecr:DescribeImages",
+      "Resource": [
+        "arn:aws:ecr:us-east-1:691778449106:repository/eruditiontx-app-ecs-dev-app",
+        "arn:aws:ecr:us-east-1:691778449106:repository/eruditiontx-app-ecs-dev-api"
+      ]
+    },
+    {
       "Sid": "ReadCloudFrontCachePolicy",
       "Effect": "Allow",
       "Action": "cloudfront:GetCachePolicy",
